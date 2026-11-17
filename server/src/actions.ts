@@ -284,23 +284,165 @@ function todayInChicago(): string {
 
 // ---------- import helpers ----------
 
+// Browser-grade page fetch (v1.9.0). The old importer knocked with a bare
+// iPhone user-agent and almost no other headers, and a long tail of recipe
+// blogs refused it or reset the connection outright — the Feathered Nester
+// page behind Liz's Carbone pin could not be reached at all, though it
+// loads fine in a real browser (verified live Nov 16, 2026: a plain fetch
+// gets a Cloudflare "Just a moment…" bot-check page, or the connection is
+// reset mid-transfer). The fetch below presents as an ordinary desktop
+// browser visit — full header set, two browser profiles, a retry for the
+// transient resets this network path is known for (the same resets the
+// kcFetch ladder climbs) — and reports honestly what came back: a real
+// page, a wall, or nothing. What no fetch can do is answer a JavaScript
+// bot-check or sign in anywhere: pages behind those are rescued by the
+// cook's own Muse reading them in a real browser (the rescue lane in
+// draftFromUrl), never by credentials — the app holds nobody's Pinterest
+// or blog password, by design.
 const UA =
-  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-async function fetchText(url: string): Promise<{ ok: boolean; text: string; finalUrl: string }> {
+const BROWSER_PROFILES: { ua: string; platform: string }[] = [
+  { ua: UA, platform: '"Windows"' },
+  {
+    ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15",
+    platform: '"macOS"',
+  },
+];
+
+type FetchedPage = {
+  ok: boolean;
+  status: number;
+  text: string;
+  finalUrl: string;
+  // True when what came back is a bot-check / refusal wall rather than
+  // the page itself (a Cloudflare "Just a moment…" challenge, a 401/403
+  // refusal, …). The recipe was never in it, so it must not be read as
+  // one, and the failure must be reported as a wall — not "no recipe
+  // found on that page".
+  blocked: boolean;
+};
+
+function looksBlocked(status: number, text: string): boolean {
+  if (status === 401 || status === 403 || status === 429) return true;
+  const head = text.slice(0, 6000);
+  return (
+    /just a moment/i.test(head) ||
+    /challenges\.cloudflare\.com|cf-chl|cdn-cgi\/challenge/i.test(head) ||
+    (/attention required/i.test(head) && /cloudflare/i.test(head)) ||
+    /verify you are (a |not a )?human|are you a robot|checking your browser/i.test(head)
+  );
+}
+
+async function fetchOnce(url: string, profile: { ua: string; platform: string }): Promise<FetchedPage> {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 15000);
+  const timer = setTimeout(() => ctrl.abort(), 20000);
   try {
     const res = await fetch(url, {
-      headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml" },
+      headers: {
+        "User-Agent": profile.ua,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Sec-Ch-Ua-Platform": profile.platform,
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "none",
+        "Sec-Fetch-User": "?1",
+        "Upgrade-Insecure-Requests": "1",
+      },
       redirect: "follow",
       signal: ctrl.signal,
     });
     const text = await res.text();
-    return { ok: res.ok, text, finalUrl: res.url || url };
+    return { ok: res.ok, status: res.status, text, finalUrl: res.url || url, blocked: looksBlocked(res.status, text) };
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Fetch a page the way a browser would, trying the second browser
+// profile before giving up: a dropped or reset connection, a server
+// error, or a refusal sometimes answers to one profile and not the
+// other. A page that arrives is returned even when it is a wall — the
+// caller needs the wall itself to tell "blocked" apart from "no recipe
+// here". Only a genuine not-found is returned without a retry, and only
+// a fetch where nothing arrived at all throws.
+async function fetchText(url: string): Promise<FetchedPage> {
+  let lastPage: FetchedPage | null = null;
+  let lastError: unknown = null;
+  for (const [i, profile] of BROWSER_PROFILES.entries()) {
+    if (i > 0) await new Promise((r) => setTimeout(r, 600));
+    try {
+      const page = await fetchOnce(url, profile);
+      if (page.ok) return page;
+      lastPage = page;
+      if (page.status === 404 || page.status === 410) return page;
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  if (lastPage) return lastPage;
+  throw lastError ?? new Error("fetch failed");
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+// Reads one <meta> tag's content by property/name, whichever attribute
+// order the page used. Pinterest pins name the recipe page they point to
+// in og:see_also — the single most reliable outbound link on the page.
+function metaContent(html: string, key: string): string | null {
+  const esc = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const byPropFirst = new RegExp(`<meta[^>]+(?:property|name)=["']${esc}["'][^>]*>`, "i").exec(html)?.[0];
+  const tag =
+    byPropFirst ??
+    new RegExp(`<meta[^>]+content=["'][^"']*["'][^>]*(?:property|name)=["']${esc}["']`, "i").exec(html)?.[0];
+  if (!tag) return null;
+  const content = /content=["']([^"']*)["']/i.exec(tag)?.[1];
+  return content ? content.replace(/&amp;/g, "&").trim() : null;
+}
+
+// Readable-text extraction for pages with no structured recipe (v1.9.0):
+// the old fallback stripped the WHOLE page — navigation, sidebars, ad
+// slots, comment sections and all — into 7,000 characters, so on an
+// ad-heavy blog the recipe itself was often past the cut or drowned in
+// chrome. This drops the chrome elements outright, prefers the page's
+// main/article region (or the printed recipe card, when the blog uses
+// one), and keeps line breaks where the page has blocks, so ingredients
+// and steps still read as separate lines for the model.
+function extractReadableText(html: string): string {
+  let work = html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ");
+  for (const tag of ["nav", "header", "footer", "aside", "form", "iframe"]) {
+    work = work.replace(new RegExp(`<${tag}[\\s>][\\s\\S]*?</${tag}>`, "gi"), " ");
+  }
+  const region =
+    /<div[^>]+class="[^"]*(?:wprm-recipe|tasty-recipes|recipe-card)[^"]*"[^>]*>([\s\S]*?)(?:<div[^>]+class="[^"]*(?:wprm-recipe-(?:notes|nutrition)|tasty-recipes-notes)|<\/article>|<\/main>|<\/body>)/i.exec(work)?.[1] ??
+    /<article[\s>][\s\S]*?<\/article>/i.exec(work)?.[0] ??
+    /<main[\s>][\s\S]*?<\/main>/i.exec(work)?.[0] ??
+    work;
+  return region
+    .replace(/<\/(?:p|li|h[1-6]|tr|div|section)>/gi, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s*\n+/g, "\n")
+    .trim();
 }
 
 function parseDurationMinutes(iso: unknown): number | null {
@@ -405,21 +547,6 @@ function servingsFrom(node: Record<string, unknown>): number | null {
     }
   }
   return null;
-}
-
-function stripHtmlToText(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#0?39;|&apos;/g, "'")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 const inferenceDraftSchema = z.object({
@@ -1017,105 +1144,236 @@ function splitSeedSteps(steps: string[]): string[] {
   return out.filter((p) => /[a-zA-Z]/.test(p));
 }
 
-// Runs the whole link-import pipeline (JSON-LD, Pinterest pin following,
-// inference fallback) and returns a draft for review. Shared by the
-// importUrl action and the seedExamples action.
+// The one fallback that always works, named in every "couldn't read it"
+// message the link importer returns: a screenshot of the recipe goes
+// through the photo scanner like any cookbook page.
+const SCREENSHOT_TIP =
+  "Or take a screenshot of the recipe and add it with “Scan a page” below — a photo always works.";
+
+// Said plainly when a site shows the importer a wall (v1.9.0): the page
+// exists and opens in a browser; it just won't serve a copy to the app.
+function blockedMessage(host: string): string {
+  const where = host ? ` (${host})` : "";
+  return `That site${where} wouldn't let Kitchen Companion read the page — it shows the app a “prove you're not a robot” check instead of the recipe, even though the page opens fine in a browser. The app can't sign in or answer those checks.`;
+}
+
+// The rescue lane for a walled page: the cook's own Muse reads the
+// page in a real browser — the way a person would — and stages what it
+// finds through stageWebImport, so the recipe waits in the import inbox
+// for the cook's OK, like an emailed one. Returns the response the Add
+// screen shows: a hand-off note, not an error. If the hand-off itself
+// can't start, the plain blocked message stands, with the screenshot
+// fallback named.
+async function rescueBlockedImport(ctx: Ctx, url: string, sourceUrl: string): Promise<DraftResponse> {
+  const host = hostOf(sourceUrl) || hostOf(url);
+  try {
+    const res = await ctx.agent.spawnTask(
+      [
+        "Read a recipe web page in your browser and stage it into Kitchen Companion's import inbox by calling its stageWebImport action.",
+        "",
+        `The cook pasted this link into Kitchen Companion: ${url}`,
+        sourceUrl !== url ? `Following it leads to this recipe page: ${sourceUrl}` : "",
+        "",
+        "Kitchen Companion's own importer was shown a bot-check wall by the site, so read the page yourself, the way a browser does:",
+        "1. Open the link. If it is a Pinterest pin, follow the pin out to the recipe site it points to (the pin itself holds no recipe — just a title and a few ingredients without amounts) and open that page.",
+        "2. On the recipe page, read the FULL recipe: its proper title, a short description, servings, prep and cook times, every ingredient WITH its amount, and every step in order. Most recipe blogs also embed the recipe as structured data (schema.org/Recipe JSON-LD) — prefer that when the page offers it. Ignore the blog story, ads, and comments.",
+        "3. If the page carries a clear photo of the finished dish, note its image address too.",
+        "4. Call stageWebImport with what you read: the recipe's words in `text` (title, description, times, the full ingredient list and the steps, as plain text), plus sourceUrl (the recipe page's address), sourceName (the site's name), pageTitle, and imageUrl when you have one. The action structures the words into a draft waiting in the import inbox — do not save anything into the recipe library yourself.",
+        "5. If the page holds no written recipe at all (a video pin, a photo with no recipe under it), say so plainly in your reply instead of calling stageWebImport — never invent a recipe to fill the gap.",
+        "",
+        "Never invent ingredients, amounts, or steps that are not on the page.",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      { expectsAction: "stageWebImport", dedupeKey: `web-rescue:${url}` },
+    );
+    if (res.ok) {
+      return {
+        ok: false,
+        error: null,
+        draft: null,
+        rescued: true,
+        note: `That site won't show the recipe to the app directly, so your Muse is fetching it the browser way. It will land in your import inbox below in a minute or two — check it there and tap save, just like a recipe from your email. ${SCREENSHOT_TIP}`,
+      };
+    }
+  } catch { /* fall through to the plain message */ }
+  return emptyDraftError(`${blockedMessage(host)} ${SCREENSHOT_TIP}`);
+}
+
+// Builds the review draft from a schema.org/Recipe node (the structured
+// data most recipe blogs embed). Shared by every page the pipeline reads
+// — the pasted page itself or a pin's source page.
+async function draftFromJsonLdNode(ctx: Ctx, node: Record<string, unknown>, sourceUrl: string): Promise<DraftResponse> {
+  const ingredients = Array.isArray(node.recipeIngredient)
+    ? node.recipeIngredient.filter((x): x is string => typeof x === "string").map((s) => s.trim()).filter(Boolean)
+    : [];
+  const steps = flattenInstructions(node.recipeInstructions);
+  let prep = parseDurationMinutes(node.prepTime);
+  let cook = parseDurationMinutes(node.cookTime);
+  if (prep == null && cook == null) {
+    const total = parseDurationMinutes(node.totalTime);
+    if (total != null) cook = total;
+  }
+  const imgUrl = imageUrlFrom(node);
+  const sourcePhotoKey = imgUrl ? await downloadImageToBlob(ctx, imgUrl) : null;
+  const host = hostOf(sourceUrl);
+  const rawTags: string[] = [];
+  if (typeof node.recipeCategory === "string") rawTags.push(node.recipeCategory);
+  if (Array.isArray(node.recipeCategory)) rawTags.push(...node.recipeCategory.filter((x): x is string => typeof x === "string"));
+  if (typeof node.recipeCuisine === "string") rawTags.push(node.recipeCuisine);
+  const title = asString(node.name) || "Untitled recipe";
+  const cats = await autoCategorize(ctx, {
+    title,
+    description: asString(node.description),
+    ingredients,
+    prepMinutes: prep,
+    cookMinutes: cook,
+  });
+  return {
+    ok: true,
+    error: null,
+    note: null,
+    rescued: false,
+    draft: {
+      title,
+      description: asString(node.description),
+      servings: servingsFrom(node),
+      prepMinutes: prep,
+      cookMinutes: cook,
+      ingredients,
+      steps,
+      tags: rawTags.map((t) => t.trim().toLowerCase()).filter(Boolean).slice(0, 8),
+      course: cats.course,
+      protein: cats.protein,
+      readWarning: null,
+      pageNeedsRotation: "none",
+      sourceUrl,
+      sourceName: host || null,
+      sourcePhotoKey,
+      scanPhotoKey: null,
+      attachmentName: null,
+      attachmentKey: null,
+    },
+  };
+}
+
+// Runs the whole link-import pipeline and returns a draft for review.
+// Shared by the importUrl action and the seedExamples action.
+//
+// The pipeline (v1.9.0, rebuilt around Liz's Pinterest failures):
+// 1. Fetch the pasted page browser-grade (see fetchText).
+// 2. Read its schema.org/Recipe structured data when it has any.
+// 3. A Pinterest pin holds no recipe itself — follow it to the source
+//    site, by the pin's own og:see_also first, and read the recipe
+//    THERE. The pin page's own text is never read as a recipe (that was
+//    the "4 ingredients, no amounts, no steps" failure).
+// 4. No structured data: the model reads the page's readable text
+//    (chrome stripped, recipe region preferred) — the followed source
+//    page when there is one.
+// 5. A wall at any step (bot-check, refusal, dead connection) hands the
+//    link to the browser rescue lane instead of misreading the wall as
+//    an empty page.
 async function draftFromUrl(ctx: Ctx, url: string): Promise<DraftResponse> {
-  let page: { ok: boolean; text: string; finalUrl: string };
+  let page: FetchedPage;
   try {
     page = await fetchText(url);
   } catch {
-    return emptyDraftError("That page could not be reached. Check the link, or paste the recipe text instead.");
+    // Nothing arrived at all — the site dropped every attempt. That is
+    // the same wall wearing a different coat (the Feathered Nester page
+    // reset the connection outright), so it gets the same rescue.
+    return rescueBlockedImport(ctx, url, url);
   }
-  if (!page.ok && page.text.length < 500) {
-    return emptyDraftError("That page would not open. Try pasting the recipe text instead.");
+  if (page.blocked) {
+    // A wall is not a page: never read it as one. If it answers a pin
+    // link, the pin's source may still be named inside it — try that
+    // before handing off.
+    if (!/pinterest\./i.test(page.finalUrl)) return rescueBlockedImport(ctx, url, page.finalUrl);
+  } else if (!page.ok && page.text.length < 500) {
+    return emptyDraftError(`That page would not open. Check the link and try again, or paste the recipe text instead. ${SCREENSHOT_TIP}`);
   }
-  let node = recipeFromJsonLd(page.text);
+
+  let node = page.blocked ? null : recipeFromJsonLd(page.text);
   let sourceUrl = page.finalUrl;
+  // The page the readable-text fallback reads: the pasted page, or the
+  // pin's source page once followed. Never a wall, never the pin page.
+  let readPage: FetchedPage | null = page.blocked ? null : page;
+  let walledSource: string | null = null;
 
-  // Pinterest pins rarely carry the recipe themselves — follow out to the source blog.
+  // Pinterest pins rarely carry the recipe themselves — follow out to
+  // the source blog, by the address the pin itself names first.
   if (!node && /pinterest\./i.test(sourceUrl)) {
-    const candidates = new Set<string>();
-    for (const m of page.text.matchAll(/https?:\/\/[^\s"'\\<>]+/g)) {
-      const u = m[0].replace(/\\u002F/g, "/").replace(/&amp;/g, "&");
+    const candidates: string[] = [];
+    const seen = new Set<string>();
+    const addCandidate = (raw: string | null) => {
+      if (!raw) return;
       try {
-        const host = new URL(u).hostname;
-        if (!/pinterest|pinimg|google|facebook|instagram|gstatic/i.test(host)) candidates.add(u);
-      } catch { /* ignore malformed */ }
-      if (candidates.size >= 12) break;
-    }
-    for (const candidate of candidates) {
-      try {
-        const sub = await fetchText(candidate);
-        if (!sub.ok) continue;
-        const subNode = recipeFromJsonLd(sub.text);
-        if (subNode) {
-          node = subNode;
-          sourceUrl = sub.finalUrl;
-          page = sub;
-          break;
+        const u = new URL(raw.replace(/\\u002F/g, "/").replace(/&amp;/g, "&"));
+        if (!/^https?:$/.test(u.protocol)) return;
+        if (/pinterest|pinimg|google|facebook|instagram|gstatic|schema\.org|w3\.org/i.test(u.hostname)) return;
+        const clean = u.toString();
+        if (!seen.has(clean)) {
+          seen.add(clean);
+          candidates.push(clean);
         }
-      } catch { /* try next candidate */ }
-    }
-  }
-
-  if (node) {
-    const ingredients = Array.isArray(node.recipeIngredient)
-      ? node.recipeIngredient.filter((x): x is string => typeof x === "string").map((s) => s.trim()).filter(Boolean)
-      : [];
-    const steps = flattenInstructions(node.recipeInstructions);
-    let prep = parseDurationMinutes(node.prepTime);
-    let cook = parseDurationMinutes(node.cookTime);
-    if (prep == null && cook == null) {
-      const total = parseDurationMinutes(node.totalTime);
-      if (total != null) cook = total;
-    }
-    const imgUrl = imageUrlFrom(node);
-    const sourcePhotoKey = imgUrl ? await downloadImageToBlob(ctx, imgUrl) : null;
-    let host = "";
-    try { host = new URL(sourceUrl).hostname.replace(/^www\./, ""); } catch { host = ""; }
-    const rawTags: string[] = [];
-    if (typeof node.recipeCategory === "string") rawTags.push(node.recipeCategory);
-    if (Array.isArray(node.recipeCategory)) rawTags.push(...node.recipeCategory.filter((x): x is string => typeof x === "string"));
-    if (typeof node.recipeCuisine === "string") rawTags.push(node.recipeCuisine);
-    const title = asString(node.name) || "Untitled recipe";
-    const cats = await autoCategorize(ctx, {
-      title,
-      description: asString(node.description),
-      ingredients,
-      prepMinutes: prep,
-      cookMinutes: cook,
-    });
-    return {
-      ok: true,
-      error: null,
-      draft: {
-        title,
-        description: asString(node.description),
-        servings: servingsFrom(node),
-        prepMinutes: prep,
-        cookMinutes: cook,
-        ingredients,
-        steps,
-        tags: rawTags.map((t) => t.trim().toLowerCase()).filter(Boolean).slice(0, 8),
-        course: cats.course,
-        protein: cats.protein,
-        readWarning: null,
-        pageNeedsRotation: "none",
-        sourceUrl,
-        sourceName: host || null,
-        sourcePhotoKey,
-        scanPhotoKey: null,
-        attachmentName: null,
-        attachmentKey: null,
-      },
+      } catch { /* ignore malformed */ }
     };
+    // The pin names its recipe page in og:see_also (verified live on a
+    // real pin) — that is the follow, ahead of anything else on the page.
+    addCandidate(metaContent(page.text, "og:see_also"));
+    for (const m of page.text.matchAll(/https?:\/\/[^\s"'\\<>]+/g)) {
+      addCandidate(m[0]);
+      if (candidates.length >= 12) break;
+    }
+    walledSource = null;
+    for (const candidate of candidates) {
+      let sub: FetchedPage;
+      try {
+        sub = await fetchText(candidate);
+      } catch {
+        walledSource = candidate;
+        continue;
+      }
+      if (sub.blocked) {
+        walledSource = sub.finalUrl;
+        continue;
+      }
+      if (!sub.ok) continue;
+      const subNode = recipeFromJsonLd(sub.text);
+      if (subNode) {
+        node = subNode;
+        sourceUrl = sub.finalUrl;
+        readPage = sub;
+        break;
+      }
+      // No structured recipe there, but the page itself arrived: it is
+      // a better read than the pin page. Keep the first such page for
+      // the text fallback and keep looking for structured data.
+      if (!readPage) readPage = sub;
+    }
+    if (!node && !readPage) {
+      // Every road out of the pin hit a wall (or the pin named no way
+      // out at all): hand the whole link to the rescue lane.
+      return rescueBlockedImport(ctx, url, walledSource ?? url);
+    }
+    if (!node && readPage === page) {
+      // Still standing on the pin itself: it named no readable way out,
+      // and a pin alone holds at most a title and a few ingredients
+      // without amounts — never present that as the recipe. The rescue
+      // lane reads the pin in a real browser, where its outbound link
+      // can be followed properly.
+      return rescueBlockedImport(ctx, url, walledSource ?? url);
+    }
+    if (readPage && readPage !== page) sourceUrl = readPage.finalUrl;
   }
 
-  // No structured recipe on the page — let the model read the visible text.
-  const text = stripHtmlToText(page.text).slice(0, 7000);
+  if (node) return draftFromJsonLdNode(ctx, node, sourceUrl);
+  if (!readPage) return rescueBlockedImport(ctx, url, sourceUrl);
+
+  // No structured recipe on the page — let the model read its readable
+  // text (ads, navigation and the blog story stripped back first).
+  const text = extractReadableText(readPage.text).slice(0, 12000);
   if (text.length < 80) {
-    return emptyDraftError("No recipe could be found on that page. If it is a photo-only pin, try the scanner or paste the recipe text.");
+    return emptyDraftError(`No recipe could be found on that page — some pins are videos, or a photo with barely any recipe written under it. ${SCREENSHOT_TIP}`);
   }
   try {
     const structured = await ctx.inference.complete(
@@ -1125,13 +1383,14 @@ async function draftFromUrl(ctx: Ctx, url: string): Promise<DraftResponse> {
     const gated = gateReadDraft(cleanDraft(structured));
     const cleaned = gated.draft;
     if (cleaned.ingredients.length === 0 && cleaned.steps.length === 0) {
-      return emptyDraftError("No recipe could be found on that page. Try pasting the recipe text instead.");
+      return emptyDraftError(`No recipe could be found on that page. If the pin is a video, there may be barely any recipe written down at all. ${SCREENSHOT_TIP}`);
     }
-    let host = "";
-    try { host = new URL(sourceUrl).hostname.replace(/^www\./, ""); } catch { host = ""; }
+    const host = hostOf(sourceUrl);
     return {
       ok: true,
       error: null,
+      note: null,
+      rescued: false,
       draft: {
         ...cleaned,
         pageNeedsRotation: "none",
@@ -1144,7 +1403,7 @@ async function draftFromUrl(ctx: Ctx, url: string): Promise<DraftResponse> {
       },
     };
   } catch {
-    return emptyDraftError("The recipe on that page could not be read automatically. Try pasting the recipe text instead.");
+    return emptyDraftError(`The recipe on that page could not be read automatically. Try pasting the recipe text instead. ${SCREENSHOT_TIP}`);
   }
 }
 
@@ -1197,6 +1456,8 @@ async function draftFromText(ctx: Ctx, text: string): Promise<DraftResponse> {
     return {
       ok: true,
       error: null,
+      note: null,
+      rescued: false,
       draft: {
         ...finalDraft,
         pageNeedsRotation: "none",
@@ -1248,6 +1509,8 @@ async function draftFromImage(
       error: poor
         ? "That photo couldn't be read clearly enough. It has been kept with the recipe — you can type from it on the review screen, or take the photo again in better light."
         : null,
+      note: null,
+      rescued: false,
       draft: {
         ...cleaned,
         pageNeedsRotation: structured.pageNeedsRotation,
@@ -1263,6 +1526,8 @@ async function draftFromImage(
     return {
       ok: false,
       error: "The photo could not be read automatically. It has been kept — you can type the recipe in by hand on the review screen.",
+      note: null,
+      rescued: false,
       draft: {
         ...blankDraft(),
         readWarning: READ_WARNING_POOR,
@@ -1845,11 +2110,20 @@ const draftResponse = z.object({
   ok: z.boolean(),
   error: z.string().nullable(),
   draft: draftObject.nullable(),
+  // A plain-language note that is NOT an error (v1.9.0) — shown on the
+  // Add screen in a calm status box, apart from errors. Set when a page
+  // the importer could not read itself was handed to the browser rescue
+  // lane instead.
+  note: z.string().nullable().default(null),
+  // True when that rescue lane was started: the recipe will arrive in
+  // the import inbox once the cook's Muse has read the page in a real
+  // browser, rather than opening on the review screen right away.
+  rescued: z.boolean().default(false),
 });
 type DraftResponse = z.infer<typeof draftResponse>;
 
 function emptyDraftError(error: string): DraftResponse {
-  return { ok: false, error, draft: null };
+  return { ok: false, error, draft: null, note: null, rescued: false };
 }
 
 function blankDraft(): DraftObject {
@@ -1915,6 +2189,9 @@ async function findSimilarRecipeTitle(ctx: Ctx, title: string): Promise<string |
 const stagedImportDto = z.object({
   id: z.number(),
   title: z.string(),
+  // "email" or "web" (v1.9.0) — `.default("email")` keeps rows staged
+  // before the field existed reading as what they are.
+  sourceKind: z.enum(["email", "web"]).default("email"),
   senderName: z.string(),
   senderEmail: z.string(),
   subject: z.string(),
@@ -1943,6 +2220,7 @@ async function stagedToDto(ctx: Ctx, row: StagedRow): Promise<z.infer<typeof sta
   return {
     id: row.id,
     title: row.title,
+    sourceKind: row.sourceKind,
     senderName: row.senderName,
     senderEmail: row.senderEmail,
     subject: row.subject,
@@ -2246,7 +2524,7 @@ export const Actions = {
   }),
 
   importUrl: defineAction({
-    description: "Fetches a recipe page (or a Pinterest pin's source page) the user pasted and extracts a structured draft for review. Nothing is saved until the user confirms on the review screen.",
+    description: "Fetches a recipe page (or a Pinterest pin's source page) the user pasted and extracts a structured draft for review: browser-grade fetch, the page's schema.org/Recipe structured data first, a Pinterest pin followed to its source site by the pin's own og:see_also link, and a readable-text read as fallback. When a site walls the importer off (bot-check, refusal, dropped connection), the response carries rescued: true and a plain note instead of a draft: a background task has been started for the user's own Muse to read the page in a real browser and stage it into the import inbox via stageWebImport. Nothing is saved into the library until the user confirms on the review screen. The app never signs in to Pinterest or any site — there is no credential path by design.",
     request: z.object({ url: z.string().url() }),
     response: draftResponse,
     async handler(ctx, args): Promise<DraftResponse> {
@@ -3706,8 +3984,120 @@ export const Actions = {
     },
   }),
 
+  stageWebImport: defineAction({
+    description: "Stages a recipe read from a web page into Kitchen Companion's import inbox for the cook's review — called by the user's own Muse after reading, in a real browser, a page the app's own importer could not read (a bot-check wall, or a Pinterest pin whose source site is walled). This is the return path of importUrl's rescue lane: importUrl starts the background task, the task reads the page the way a browser does, and this action is where what it read lands. Accepts the recipe's words as plain text (title, description, servings/times, the full ingredient list WITH amounts, and the steps — the app's normal text pipeline structures them, auto-categorises, and applies the readability gate, exactly like pasted text) plus where the recipe came from: the recipe page's own URL and site name, the pasted link when it differs (e.g. the Pinterest pin), the page title, and optionally the finished dish's photo URL, which the app downloads and keeps as the recipe's source photo. Nothing is saved into the recipe library until the cook checks, edits, and approves it on the review screen. IMPORTANT for the calling Muse: pass only words actually read on the page — never invent ingredients, amounts, or steps; if the page held no written recipe (a video pin), do not call this at all. If a recipe with the same or a very similar title is already in the library or already waiting, the response flags it.",
+    request: z.object({
+      text: z.string().min(10).max(40000),
+      sourceUrl: z.string().url(),
+      sourceName: z.string().default(""),
+      pageTitle: z.string().default(""),
+      viaUrl: z.string().nullable().default(null),
+      imageUrl: z.string().nullable().default(null),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      stagedId: z.number(),
+      title: z.string(),
+      alreadyWaiting: z.boolean(),
+      similarTitle: z.string().nullable(),
+      note: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const sourceUrl = args.sourceUrl;
+      const host = hostOf(sourceUrl);
+      const sourceName = args.sourceName.trim() || host || "a web page";
+      const pageTitle = args.pageTitle.trim();
+
+      const res = await draftFromText(ctx, args.text);
+      let draft = res.draft;
+      let readNote: string | null = null;
+      if (!draft) {
+        draft = blankDraft();
+        readNote = "The page's words could not be turned into a recipe automatically — a blank recipe was staged with the page's words kept, so the cook can fill it in on the review screen.";
+      }
+      if (!draft.title || draft.title === "Untitled recipe") {
+        draft = { ...draft, title: pageTitle || "Untitled recipe" };
+      }
+      const sourcePhotoKey = args.imageUrl ? await downloadImageToBlob(ctx, args.imageUrl) : null;
+      draft = { ...draft, sourceUrl, sourceName, sourcePhotoKey: sourcePhotoKey ?? draft.sourcePhotoKey };
+      if (!asCourse(draft.course) || !asProtein(draft.protein)) {
+        const cats = await autoCategorize(ctx, {
+          title: draft.title,
+          description: draft.description,
+          ingredients: draft.ingredients,
+          prepMinutes: draft.prepMinutes,
+          cookMinutes: draft.cookMinutes,
+        });
+        draft = { ...draft, course: asCourse(draft.course) ?? cats.course, protein: asProtein(draft.protein) ?? cats.protein };
+      }
+
+      const similarTitle = await findSimilarRecipeTitle(ctx, draft.title);
+
+      // The same walled link rescued twice (a double tap, a retried
+      // task) waits only once: same source page, similar title.
+      const waiting = await db.select().from(schema.stagedImports);
+      const already = waiting.find((w) => {
+        if (w.sourceKind !== "web") return false;
+        try {
+          return (JSON.parse(w.draft) as DraftObject).sourceUrl === sourceUrl && titlesSimilar(w.title, draft.title);
+        } catch {
+          return false;
+        }
+      });
+      if (already) {
+        return {
+          ok: true as const,
+          stagedId: already.id,
+          title: already.title,
+          alreadyWaiting: true,
+          similarTitle,
+          note: `“${already.title}” from ${sourceName} is already waiting in Kitchen Companion's import inbox for review, so nothing new was staged.`,
+        };
+      }
+
+      // The inbox line reads "From a link — <site> · via a Pinterest pin"
+      // (or "via <the page that led here>") — a plain label, never a raw
+      // URL. The full addresses live on the draft itself.
+      const viaHost = args.viaUrl && args.viaUrl !== sourceUrl ? hostOf(args.viaUrl) : "";
+      const subject = viaHost ? (/pinterest\./i.test(viaHost) ? "via a Pinterest pin" : `via ${viaHost}`) : "";
+      const inserted = await db.insert(schema.stagedImports).values({
+        title: draft.title,
+        draft: JSON.stringify(draft),
+        sourceKind: "web",
+        senderName: sourceName,
+        senderEmail: "",
+        subject,
+        emailDate: null,
+        rawText: args.text.slice(0, 20000),
+      }).returning({ id: schema.stagedImports.id });
+      const row = inserted[0];
+      if (!row) throw new Error("stageWebImport: no row returned");
+      ctx.invalidateQueries();
+
+      const notes: string[] = [
+        `Staged “${draft.title}” from ${sourceName} in Kitchen Companion's import inbox for review — nothing is saved into the recipe library until the cook checks and approves it there.`,
+      ];
+      if (similarTitle) {
+        notes.push(`It looks like a recipe already in the library (“${similarTitle}”), so the review screen flags it and the cook can skip it.`);
+      }
+      if (readNote) notes.push(readNote);
+      if (draft.readWarning) {
+        notes.push(`Read quality: ${draft.readWarning} The review screen shows this warning at the top.`);
+      }
+      return {
+        ok: true as const,
+        stagedId: row.id,
+        title: draft.title,
+        alreadyWaiting: false,
+        similarTitle,
+        note: notes.join(" "),
+      };
+    },
+  }),
+
   listStagedImports: defineAction({
-    description: "Lists the recipes waiting in the import inbox (delivered from email by the user's Muse), newest first, each with its review-ready draft, where the email came from, and the title of a similar recipe already in the library when there is one.",
+    description: "Lists the recipes waiting in the import inbox (delivered from email by the user's Muse, or rescued from a walled web page by the browser rescue lane), newest first, each with its review-ready draft, where it came from, and the title of a similar recipe already in the library when there is one.",
     request: z.object({}),
     response: z.object({ items: z.array(stagedImportDto) }),
     async handler(ctx) {

@@ -28,6 +28,7 @@ type View =
       stagedId?: number | null;
       sourceNote?: string | null;
       rawText?: string | null;
+      rawLabel?: string | null;
     };
 
 // Forgiving title comparison for duplicate warnings — the same rules the
@@ -154,7 +155,7 @@ const JEWEL_URL = "https://www.jewelosco.com/";
 
 // Visible version (Anthony's standing rule: the UAT carries its version
 // number in the app, and the GitHub push of this build is tagged with it).
-const APP_VERSION = "1.8.0";
+const APP_VERSION = "1.9.0";
 
 // Where every copy of Kitchen Companion comes from: the public GitHub repo
 // (the same address the update check reads). Settings' share section hands
@@ -783,10 +784,13 @@ export function App() {
     }
   }, [backupStatusQ.data, recipesQ.isPending, recipes, queryClient]);
 
-  // Recipes Muse delivered from email wait here for review — the count
-  // drives the banner on the Recipes tab, and the Add tab's import inbox
-  // reads the same query.
-  const stagedQ = useQuery({ queryKey: ["stagedImports"], queryFn: () => api.listStagedImports({}) });
+  // Recipes Muse delivered from email — or rescued from a walled web
+  // page — wait here for review: the count drives the banner on the
+  // Recipes tab, and the Add tab's import inbox reads the same query.
+  // The 20-second refetch is what lets a rescued recipe appear by
+  // itself, a minute or two after the cook pasted the link, without
+  // anyone reopening the app.
+  const stagedQ = useQuery({ queryKey: ["stagedImports"], queryFn: () => api.listStagedImports({}), refetchInterval: 20000 });
   const stagedItems = stagedQ.data?.items ?? [];
 
   // Friends speed (v1.6.0): warm the Friends tab's queries in the
@@ -824,6 +828,20 @@ export function App() {
     setView({ kind: "review", draft, editingId, previewUrl });
   const openStagedReview = (item: StagedItem) => {
     if (!item.draft) return;
+    if (item.sourceKind === "web") {
+      const site = item.senderName || "a web page";
+      setView({
+        kind: "review",
+        draft: item.draft,
+        editingId: null,
+        previewUrl: item.scanPhotoUrl,
+        stagedId: item.id,
+        sourceNote: `🔗 This recipe came from a link — ${site}. That site wouldn't let the app read the page itself, so your Muse read it in a browser and set it aside here. The words it found are kept below.`,
+        rawText: item.rawText,
+        rawLabel: "📄 Read the words Muse found on the page",
+      });
+      return;
+    }
     const from = item.senderName || item.senderEmail || "an email";
     const bits = [`from ${from}`];
     if (item.subject) bits.push(`“${item.subject}”`);
@@ -836,6 +854,7 @@ export function App() {
       stagedId: item.id,
       sourceNote: `📧 This recipe came from your email — ${bits.join(" · ")}. The original email is kept below${item.draft.attachmentName ? ", with its file attached" : ""}.`,
       rawText: item.rawText,
+      rawLabel: "✉️ Read the original email",
     });
   };
 
@@ -923,6 +942,7 @@ export function App() {
             stagedId={view.stagedId ?? null}
             sourceNote={view.sourceNote ?? null}
             rawText={view.rawText ?? null}
+            rawLabel={view.rawLabel ?? null}
             collections={collections}
             recipes={recipes}
             onDone={(recipeId) => {
@@ -1161,10 +1181,10 @@ function Library({
           style={{ background: "var(--surface)", border: "1px solid var(--accent)" }}
         >
           <span className="text-sm font-bold" style={{ color: "var(--accent)" }}>
-            📧 {stagedCount} recipe{stagedCount === 1 ? "" : "s"} from your email waiting for your OK
+            📥 {stagedCount} recipe{stagedCount === 1 ? "" : "s"} waiting for your OK
           </span>
           <span className="mt-0.5 block text-sm" style={{ color: "var(--dim)" }}>
-            Muse found them in your email and set them aside for you. Nothing is saved until you check each one — tap to review them in the import inbox.
+            Muse found them — in your email, or behind a link the app couldn’t read — and set them aside for you. Nothing is saved until you check each one — tap to review them in the import inbox.
           </span>
         </button>
       )}
@@ -3973,7 +3993,7 @@ function CookMode({ recipe, onClose, onCooked }: { recipe: Recipe; onClose: () =
 
 function ImportInbox({ onReviewStaged }: { onReviewStaged: (item: StagedItem) => void }) {
   const queryClient = useQueryClient();
-  const stagedQ = useQuery({ queryKey: ["stagedImports"], queryFn: () => api.listStagedImports({}) });
+  const stagedQ = useQuery({ queryKey: ["stagedImports"], queryFn: () => api.listStagedImports({}), refetchInterval: 20000 });
   const items = stagedQ.data?.items ?? [];
   const [sender, setSender] = useState("");
   const [copied, setCopied] = useState(false);
@@ -4003,19 +4023,20 @@ function ImportInbox({ onReviewStaged }: { onReviewStaged: (item: StagedItem) =>
   };
 
   return (
-    <section className="mt-5 rounded-[var(--radius)] px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }} aria-label="Import inbox — recipes from email">
-      <h2 className="font-display text-lg font-bold">📧 From your email — import inbox</h2>
+    <section className="mt-5 rounded-[var(--radius)] px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }} aria-label="Import inbox — recipes Muse found for you">
+      <h2 className="font-display text-lg font-bold">📥 Import inbox</h2>
       <p className="mt-1 text-sm" style={{ color: "var(--dim)" }}>
         Recipes people email you don’t have to be copied in by hand. Ask your Muse to search
         your email — for one sender, or for recipes generally — and it finds the recipe emails
-        and any attached recipe files and sets them aside here, waiting for your OK. Nothing is
-        ever saved into your library until you check it and tap save, and if one looks like a
-        recipe you already have, it is flagged so you can skip it.
+        and any attached recipe files and sets them aside here, waiting for your OK. A link the
+        app couldn’t read itself lands here too, once Muse has fetched it the browser way.
+        Nothing is ever saved into your library until you check it and tap save, and if one
+        looks like a recipe you already have, it is flagged so you can skip it.
       </p>
       <p className="mt-2 text-sm" style={{ color: "var(--dim)" }}>
-        Kitchen Companion itself never reads your email and never asks for an email password —
-        your Muse is the bridge, using your own email connection, and what it finds waits here
-        for you.
+        Kitchen Companion itself never reads your email, never asks for an email password, and
+        never signs in to Pinterest or any other site — your Muse is the bridge, and what it
+        finds waits here for you.
       </p>
 
       <div className="mt-3">
@@ -4056,22 +4077,30 @@ function ImportInbox({ onReviewStaged }: { onReviewStaged: (item: StagedItem) =>
           <p className="mt-2 text-sm" style={{ color: "var(--dim)" }} role="status">Checking the inbox…</p>
         ) : items.length === 0 ? (
           <p className="mt-2 text-sm" style={{ color: "var(--dim)" }}>
-            Nothing waiting right now. When Muse finds recipes in your email, they appear here
-            for you to check — like mail in a tray, they sit here until you deal with them.
+            Nothing waiting right now. When Muse finds recipes in your email — or fetches one
+            from a link the app couldn’t read — they appear here for you to check. Like mail in
+            a tray, they sit here until you deal with them.
           </p>
         ) : (
           <ul className="mt-2 space-y-2">
             {items.map((item) => (
               <li key={item.id} className="rounded-lg px-3 py-3" style={{ background: "var(--surface2)", border: "1px solid var(--border)" }}>
                 <p className="text-base font-semibold">{item.title}</p>
-                <p className="mt-0.5 text-sm" style={{ color: "var(--dim)" }}>
-                  From {item.senderName || item.senderEmail || "an email"}
-                  {item.senderName && item.senderEmail ? ` (${item.senderEmail})` : ""}
-                  {item.subject ? ` · “${item.subject}”` : ""}
-                  {item.emailDate ? ` · ${item.emailDate}` : ""}
-                </p>
+                {item.sourceKind === "web" ? (
+                  <p className="mt-0.5 text-sm" style={{ color: "var(--dim)" }}>
+                    🔗 From a link — {item.senderName || "a web page"}
+                    {item.subject ? ` · ${item.subject}` : ""}
+                  </p>
+                ) : (
+                  <p className="mt-0.5 text-sm" style={{ color: "var(--dim)" }}>
+                    From {item.senderName || item.senderEmail || "an email"}
+                    {item.senderName && item.senderEmail ? ` (${item.senderEmail})` : ""}
+                    {item.subject ? ` · “${item.subject}”` : ""}
+                    {item.emailDate ? ` · ${item.emailDate}` : ""}
+                  </p>
+                )}
                 {item.draft?.attachmentName && (
-                  <p className="mt-0.5 text-sm" style={{ color: "var(--dim)" }}>📎 File from the email: {item.draft.attachmentName}</p>
+                  <p className="mt-0.5 text-sm" style={{ color: "var(--dim)" }}>📎 {item.sourceKind === "web" ? "File kept with it" : "File from the email"}: {item.draft.attachmentName}</p>
                 )}
                 {item.similarTitle && (
                   <p className="mt-1 text-sm font-medium" style={{ color: "#e8a33d" }} role="status">
@@ -4134,16 +4163,22 @@ function ImportInbox({ onReviewStaged }: { onReviewStaged: (item: StagedItem) =>
 }
 
 function AddRecipe({ onReview, onReviewStaged }: { onReview: (draft: NonNullable<Draft>, editingId: number | null, previewUrl: string | null) => void; onReviewStaged: (item: StagedItem) => void }) {
+  const queryClient = useQueryClient();
   const [url, setUrl] = useState("");
   const [pasteText, setPasteText] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A hand-off note, not an error (v1.9.0): a walled link was passed to
+  // Muse to fetch the browser way, and the recipe is on its way to the
+  // import inbox. Shown calm, in its own box, apart from errors.
+  const [note, setNote] = useState<string | null>(null);
   const scanRef = useRef<HTMLInputElement>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
 
-  const runImport = async (label: string, fn: () => Promise<{ ok: boolean; error: string | null; draft: Draft }>, previewUrl: string | null = null) => {
+  const runImport = async (label: string, fn: () => Promise<{ ok: boolean; error: string | null; draft: Draft; note?: string | null; rescued?: boolean }>, previewUrl: string | null = null) => {
     setBusy(label);
     setError(null);
+    setNote(null);
     try {
       const res = await fn();
       if (res.draft) {
@@ -4152,6 +4187,13 @@ function AddRecipe({ onReview, onReviewStaged }: { onReview: (draft: NonNullable
           // Draft opened in manual mode; the review screen explains via its banner prop is lost —
           // surface the message here only if we stay. We navigate away, so keep draft flow simple.
         }
+      } else if (res.rescued) {
+        // The site walled the app off, so the link was handed to Muse
+        // to read in a real browser — the recipe lands in the import
+        // inbox below. The staged-imports list refetches on its own
+        // interval, so it appears there by itself when it arrives.
+        setNote(res.note ?? "Your Muse is fetching that one the browser way — it will appear in the import inbox below in a minute or two.");
+        queryClient.invalidateQueries({ queryKey: ["stagedImports"] });
       } else {
         setError(res.error ?? "That did not work. Try another way in.");
       }
@@ -4278,6 +4320,11 @@ function AddRecipe({ onReview, onReviewStaged }: { onReview: (draft: NonNullable
           {error}
         </p>
       )}
+      {note && (
+        <p className="mt-4 rounded-[var(--radius)] px-4 py-3 text-sm font-medium" style={{ background: "var(--surface)", border: "1px solid var(--herb)", color: "var(--text)" }} role="status">
+          🔗 {note}
+        </p>
+      )}
       {busy && <p className="mt-4 text-sm font-medium" style={{ color: "var(--herb)" }} role="status">{busy}</p>}
 
       <ImportInbox onReviewStaged={onReviewStaged} />
@@ -4286,7 +4333,9 @@ function AddRecipe({ onReview, onReviewStaged }: { onReview: (draft: NonNullable
         <h2 className="font-display text-lg font-bold">🔗 Save from a link</h2>
         <p className="mt-1 text-sm" style={{ color: "var(--dim)" }}>
           Paste a link to a recipe blog — or a Pinterest pin, and we’ll follow it to the recipe
-          behind it. Only the recipe comes in; the blog story and ads stay behind.
+          behind it. Only the recipe comes in; the blog story and ads stay behind. If a site
+          won’t let the app read its page, your Muse fetches it the browser way instead and it
+          lands in the import inbox below.
         </p>
         <label htmlFor="import-url" className="sr-only">Recipe link</label>
         <input
@@ -4411,7 +4460,7 @@ function AddRecipe({ onReview, onReviewStaged }: { onReview: (draft: NonNullable
 // ---------- check-and-fix review form ----------
 
 function ReviewForm({
-  draft, editingId, previewUrl, stagedId, sourceNote, rawText, collections, recipes, onDone, onCancel,
+  draft, editingId, previewUrl, stagedId, sourceNote, rawText, rawLabel, collections, recipes, onDone, onCancel,
 }: {
   draft: NonNullable<Draft>;
   editingId: number | null;
@@ -4419,6 +4468,7 @@ function ReviewForm({
   stagedId: number | null;
   sourceNote: string | null;
   rawText: string | null;
+  rawLabel: string | null;
   collections: Collection[];
   recipes: Recipe[];
   onDone: (recipeId: number | null) => void;
@@ -4563,7 +4613,7 @@ function ReviewForm({
       )}
       {rawText && (
         <details className="mt-3 rounded-[var(--radius)] px-4 py-3" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
-          <summary className="cursor-pointer text-sm font-semibold">✉️ Read the original email</summary>
+          <summary className="cursor-pointer text-sm font-semibold">{rawLabel ?? "✉️ Read the original email"}</summary>
           <p className="mt-2 whitespace-pre-wrap text-sm" style={{ color: "var(--dim)" }}>{rawText}</p>
         </details>
       )}

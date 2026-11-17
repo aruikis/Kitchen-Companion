@@ -1,4 +1,4 @@
-# Kitchen Companion (UAT) — v1.8.0
+# Kitchen Companion (UAT) — v1.9.0
 
 A recipe app built as a Muse space (TypeScript). Save recipes from a link or
 Pinterest pin, scan a cookbook page, upload a file, bring them in from your
@@ -15,16 +15,16 @@ top-rated homemade lasagna. They are loaded by the app's own `seedExamples`
 action; no database is included in this repo, so a fresh install starts empty
 apart from those examples.
 
-## What's new in v1.8.0
+## What's new in v1.9.0
 
-- New in Settings: Share Kitchen Companion — a way to give the app to
-  family and friends.
-- It writes a short note for you to send them; they paste it into their
-  own Muse, and their Muse sets the app up for them.
-- The note sets them up on version 1.7.1 — the same copy Liz is running
-  now.
-- Their copy is their own — their own recipes, name, and code — and once
-  they're set up you can add each other as friends and share recipes.
+- Saving recipes from Pinterest works much better now: the app follows a
+  pin to the recipe behind it and reads the whole recipe there — amounts,
+  steps, and all.
+- Some sites used to block the app completely. Now, when that happens, your
+  Muse fetches the recipe the browser way, and it lands in the import
+  inbox for your OK.
+- If a link truly can’t be read, the app says so plainly — and a screenshot
+  of the recipe still always works with “Scan a page.”
 
 ## Installing (for your Muse)
 

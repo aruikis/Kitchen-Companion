@@ -177,6 +177,13 @@ export const stagedImports = sqliteTable("staged_imports", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   title: text("title").notNull(),
   draft: text("draft").notNull().default("{}"),
+  // Where the staged recipe came from (v1.9.0): "email" (delivered from
+  // the cook's mailbox by their Muse) or "web" (a link the app itself
+  // could not read — a bot-check wall — rescued by the cook's Muse
+  // reading the page in a real browser). The inbox and review screen
+  // word the provenance from this, never pretending a web rescue was an
+  // email or vice versa.
+  sourceKind: text("source_kind", { enum: ["email", "web"] }).notNull().default("email"),
   senderName: text("sender_name").notNull().default(""),
   senderEmail: text("sender_email").notNull().default(""),
   subject: text("subject").notNull().default(""),

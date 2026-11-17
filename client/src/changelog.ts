@@ -18,6 +18,15 @@ export type VersionNotes = {
 
 export const CHANGELOG: VersionNotes[] = [
   {
+    version: "1.9.0",
+    date: "2026-11-16",
+    notes: [
+      "Saving recipes from Pinterest works much better now: the app follows a pin to the recipe behind it and reads the whole recipe there — amounts, steps, and all.",
+      "Some sites used to block the app completely. Now, when that happens, your Muse fetches the recipe the browser way, and it lands in the import inbox for your OK.",
+      "If a link truly can’t be read, the app says so plainly — and a screenshot of the recipe still always works with “Scan a page.”",
+    ],
+  },
+  {
     version: "1.8.0",
     date: "2026-11-11",
     notes: [
