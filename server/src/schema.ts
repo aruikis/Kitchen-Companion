@@ -68,14 +68,42 @@ export const appSettings = sqliteTable("app_settings", {
   value: text("value").notNull(),
 });
 
-// A Jewel-Osco cart built in Kitchen Companion and handed over for checkout
-// on Jewel-Osco's own site. `items` is a JSON array of {name, detail};
+// A grocery store this household shops at (v1.10.0). Kitchen Companion
+// started Jewel-Osco-only (Liz's store, Plainfield IL); stores are now a
+// saved list — found by searching real stores near the cook's own town
+// (OpenStreetMap data, server-side) or added by hand — and more than one
+// can be kept. Exactly one row is the default (`isDefault` = 1): the
+// store new carts are built for. The default row is seeded on first read
+// from the long-standing store_name / store_location app settings
+// (Jewel-Osco / Plainfield, IL), so existing copies keep their setup.
+export const stores = sqliteTable("stores", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  // The town / area line shown under the name ("Plainfield, IL").
+  location: text("location").notNull().default(""),
+  // The street address line, when a found store provided one.
+  address: text("address").notNull().default(""),
+  // The store's own website, when known — the handoff's "open the store"
+  // link. Null when unknown; the handoff then works from the copied list.
+  website: text("website"),
+  isDefault: integer("is_default").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// A grocery cart built in Kitchen Companion and handed over for checkout
+// on the store's own site. `items` is a JSON array of {name, detail};
 // `itemIds` is the JSON array of grocery_items ids the cart was built from,
 // so marking the order sent can clear exactly those off the shopping list.
+// `storeId` / `storeWebsite` record which saved store the cart was built
+// for (v1.10.0); older carts have neither and read as Jewel-Osco.
 export const jewelOrders = sqliteTable("jewel_orders", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   storeName: text("store_name").notNull(),
   storeLocation: text("store_location").notNull().default(""),
+  storeId: integer("store_id"),
+  storeWebsite: text("store_website"),
   items: text("items").notNull().default("[]"),
   itemIds: text("item_ids").notNull().default("[]"),
   status: text("status", { enum: ["built", "sent"] }).notNull().default("built"),

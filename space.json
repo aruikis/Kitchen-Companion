@@ -1,8 +1,8 @@
 {
-  "runtime": "typescript",
-  "platformVersion": 28,
   "entry": "client/dist/index.html",
+  "managedCronJobs": [],
   "name": "Kitchen Companion UAT",
-  "slug": "kitchen-companion-uat",
-  "managedCronJobs": []
+  "platformVersion": 31,
+  "runtime": "typescript",
+  "slug": "kitchen-companion-uat"
 }

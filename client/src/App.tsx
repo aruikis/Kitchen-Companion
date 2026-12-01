@@ -1,14 +1,23 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, bytesToBase64 } from "@hatch/space-sdk/client";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { CHANGELOG, notesFor } from "./changelog";
+
+// Form inputs take their limits (required, min/max length, min/max) from
+// the server actions' own request schemas, so the page and the server
+// can never disagree about what a field accepts.
+const FIELDS = actionFields<typeof Actions>();
 
 type Recipe = ApiResponse<typeof api, "listRecipes">["recipes"][number];
 type Collection = ApiResponse<typeof api, "listCollections">["collections"][number];
 type Draft = ApiResponse<typeof api, "importUrl">["draft"];
 type GroceryItem = ApiResponse<typeof api, "listGrocery">["items"][number];
 type JewelOrder = ApiResponse<typeof api, "getShop">["orders"][number];
+type Store = ApiResponse<typeof api, "getShop">["stores"][number];
+type StoreResult = ApiResponse<typeof api, "searchStores">["results"][number];
 type UpdateInfo = ApiResponse<typeof api, "checkForUpdate">;
 type ProfileInfo = ApiResponse<typeof api, "getProfile">;
 type MyProfile = NonNullable<ProfileInfo["profile"]>;
@@ -147,15 +156,9 @@ function timersInStep(step: string): FoundTimer[] {
   return out;
 }
 
-// Jewel-Osco's official online ordering homepage — verified by opening it
-// (final URL https://www.jewelosco.com/, page title: "Grocery Delivery Near
-// You - Order Groceries Online | Jewel-Osco"). Use the https://www form:
-// the old http:// link failed to open from inside the app.
-const JEWEL_URL = "https://www.jewelosco.com/";
-
 // Visible version (Anthony's standing rule: the UAT carries its version
 // number in the app, and the GitHub push of this build is tagged with it).
-const APP_VERSION = "1.9.0";
+const APP_VERSION = "1.11.0";
 
 // Where every copy of Kitchen Companion comes from: the public GitHub repo
 // (the same address the update check reads). Settings' share section hands
@@ -1639,6 +1642,7 @@ function BackupBar({ recipes, collections, profile }: { recipes: Recipe[]; colle
               <label className="text-sm font-medium" htmlFor="server-code">Your Kitchen Companion code</label>
               <input
                 id="server-code"
+                {...FIELDS.restoreBackendBackup.kcId}
                 value={serverCode}
                 onChange={(e) => setServerCode(e.target.value)}
                 placeholder="KC-XXXX-XXXX"
@@ -1648,6 +1652,7 @@ function BackupBar({ recipes, collections, profile }: { recipes: Recipe[]; colle
               <label className="text-sm font-medium" htmlFor="server-username">Your username</label>
               <input
                 id="server-username"
+                {...FIELDS.restoreBackendBackup.username}
                 value={serverName}
                 onChange={(e) => setServerName(e.target.value)}
                 placeholder="Your username"
@@ -1657,6 +1662,7 @@ function BackupBar({ recipes, collections, profile }: { recipes: Recipe[]; colle
               <label className="text-sm font-medium" htmlFor="server-key">Your private backup key</label>
               <input
                 id="server-key"
+                {...FIELDS.restoreBackendBackup.recoveryKey}
                 value={serverKey}
                 onChange={(e) => setServerKey(e.target.value)}
                 placeholder="XXXX-XXXX-XXXX-XXXX"
@@ -1809,7 +1815,7 @@ const TUTORIAL_STOPS: Array<{ icon: string; title: string; body: string }> = [
   {
     icon: "🗓️",
     title: "Plan the week, shop in one go",
-    body: "Put meals on the week planner and the shopping list builds itself. Send it to Jewel-Osco with one tap — you sign in and pay on Jewel's own site, just like always.",
+    body: "Put meals on the week planner and the shopping list builds itself. Send it to your grocery store with one tap — you sign in and pay on the store's own site, just like always. Your stores live on the Shop tab: Jewel-Osco is there to start, and you can find and add any store near you.",
   },
   {
     icon: "👥",
@@ -1943,6 +1949,7 @@ function WelcomeFlow({ onDone }: { onDone: () => void }) {
             <label className="mt-6 block text-sm font-bold" htmlFor="welcome-username">Username</label>
             <input
               id="welcome-username"
+              {...FIELDS.createProfile.username}
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="e.g. LizCooks"
@@ -1956,6 +1963,7 @@ function WelcomeFlow({ onDone }: { onDone: () => void }) {
             <label className="mt-4 block text-sm font-bold" htmlFor="welcome-display-name">Your name, as friends will see it</label>
             <input
               id="welcome-display-name"
+              {...FIELDS.createProfile.displayName}
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               placeholder="e.g. Liz"
@@ -2488,29 +2496,31 @@ function FriendsView({
       )}
 
       {profile && (
-        <section className="mt-4 rounded-[var(--radius)] px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }} aria-label="Your profile">
+        <section className="mt-4 overflow-hidden rounded-[var(--radius)]" style={{ background: "var(--surface)", border: "1px solid var(--border)" }} aria-label="Your profile">
           <button
             type="button"
             onClick={() => { setOwnOrigin("friends"); pushNav({ kind: "own" }); }}
             aria-label="Open your profile page"
-            className="flex w-full items-center gap-3 text-left"
+            className="flex w-full items-center gap-3 px-4 py-4 text-left"
           >
             <Avatar name={profile.displayName || profile.username} photoData={profile.photoData} photoUrl={profile.photoUrl} size={56} />
             <div className="min-w-0 flex-1">
               <p className="truncate text-lg font-bold">{profile.displayName || profile.username}</p>
               <p className="text-sm" style={{ color: "var(--dim)" }}>@{profile.username}</p>
-              <p className="font-display text-base font-bold tracking-wide">{profile.kcId}</p>
+              <p className="mt-1 inline-block rounded-full px-2.5 py-0.5 font-mono text-xs font-bold tracking-widest" style={{ background: "var(--surface2)", border: "1px solid var(--border)" }}>{profile.kcId}</p>
             </div>
-            <span className="text-sm font-semibold" style={{ color: "var(--herb)" }}>My profile ›</span>
+            <span aria-hidden className="text-lg" style={{ color: "var(--dim)" }}>›</span>
           </button>
-          <button
-            type="button"
-            onClick={async () => setCopied(await copyText(profile.kcId))}
-            className="mt-3 rounded-full px-4 py-2 text-sm font-semibold"
-            style={{ background: "var(--surface2)", color: "var(--text)", border: "1px solid var(--border)" }}
-          >
-            {copied ? "✓ Code copied" : "📋 Copy my code — give it to friends"}
-          </button>
+          <div className="px-4 pb-4">
+            <button
+              type="button"
+              onClick={async () => setCopied(await copyText(profile.kcId))}
+              className="w-full rounded-full px-4 py-2.5 text-sm font-semibold"
+              style={{ background: "var(--surface2)", color: "var(--text)", border: "1px solid var(--border)" }}
+            >
+              {copied ? "✓ Code copied" : "Copy my code — give it to friends"}
+            </button>
+          </div>
         </section>
       )}
 
@@ -2540,6 +2550,7 @@ function FriendsView({
             <label className="sr-only" htmlFor="friend-code">Friend’s Kitchen Companion code</label>
             <input
               id="friend-code"
+              {...FIELDS.addFriend.code}
               value={code}
               onChange={(e) => setCode(e.target.value)}
               placeholder="KC-XXXX-XXXX"
@@ -2847,9 +2858,9 @@ function OwnProfilePage({
             <label className="text-sm font-semibold" htmlFor="profile-bio">About my cooking</label>
             <textarea
               id="profile-bio"
+              {...FIELDS.updateProfile.bio}
               value={bioDraft}
               onChange={(e) => setBioDraft(e.target.value)}
-              maxLength={160}
               rows={2}
               placeholder="A line or two about how you cook — “Weeknight dinners for two, big Polish Sundays.”"
               className="mt-1 w-full rounded-lg px-3 py-2 text-base outline-none"
@@ -2858,9 +2869,9 @@ function OwnProfilePage({
             <label className="mt-3 block text-sm font-semibold" htmlFor="profile-location">Where I cook (optional)</label>
             <input
               id="profile-location"
+              {...FIELDS.updateProfile.location}
               value={locationDraft}
               onChange={(e) => setLocationDraft(e.target.value)}
-              maxLength={60}
               placeholder="Plainfield, IL"
               className="mt-1 w-full rounded-lg px-3 py-2 text-base outline-none"
               style={{ background: "var(--surface)", border: "1px solid var(--border)", color: "var(--text)" }}
@@ -2900,9 +2911,9 @@ function OwnProfilePage({
               <label className="sr-only" htmlFor="profile-custom-chip">Add your own favourite</label>
               <input
                 id="profile-custom-chip"
+                {...FIELDS.updateProfile.specialties}
                 value={customChip}
                 onChange={(e) => setCustomChip(e.target.value)}
-                maxLength={30}
                 placeholder="Add your own…"
                 className="min-w-0 flex-1 rounded-lg px-3 py-2 text-base outline-none"
                 style={{ background: "var(--surface)", border: "1px solid var(--border)", color: "var(--text)" }}
@@ -3144,17 +3155,18 @@ function FriendProfilePage({
   );
 }
 
-// ---------- Jewel-Osco handoff (shared by the recipe page and Shop tab) ----------
-// Jewel-Osco gives no app a way into its checkout, so this panel is the
-// whole handoff, in plain steps: copy the list, open Jewel-Osco, sign in
-// there, add each item, and pay there. If copying is unavailable in this
-// browser, the list is shown on screen to copy by hand — never a dead end.
+// ---------- store handoff (shared by the recipe page and Shop tab) ----------
+// No grocery store gives an app a way into its checkout, so this panel
+// is the whole handoff, in plain steps: copy the list, open the store,
+// sign in there, add each item, and pay there. It works for whichever
+// store the cart was built for — Jewel-Osco or any other. If copying is
+// unavailable in this browser, the list is shown on screen to copy by
+// hand — never a dead end.
 
-function JewelHandoff({
-  order, jewelUrl, onOrdered, ordering, extra,
+function StoreHandoff({
+  order, onOrdered, ordering, extra,
 }: {
   order: JewelOrder;
-  jewelUrl: string;
   onOrdered?: () => void;
   ordering?: boolean;
   extra?: React.ReactNode;
@@ -3164,6 +3176,7 @@ function JewelHandoff({
     const ok = await copyText(order.cartText);
     setCopyState(ok ? "copied" : "failed");
   };
+  const store = order.storeName;
   return (
     <div>
       <ol className="list-decimal space-y-1 pl-5 text-sm" style={{ color: "var(--dim)" }}>
@@ -3171,10 +3184,10 @@ function JewelHandoff({
           <strong style={{ color: "var(--text)" }}>Copy your list</strong> (button below) — {order.itemCount} item{order.itemCount === 1 ? "" : "s"}.
         </li>
         <li>
-          <strong style={{ color: "var(--text)" }}>Open Jewel-Osco and sign in there.</strong> Your Jewel password never goes into this app.
+          <strong style={{ color: "var(--text)" }}>Open {store} and sign in there.</strong> Your {store} password never goes into this app.
         </li>
         <li>
-          <strong style={{ color: "var(--text)" }}>Add each item and check out on Jewel-Osco.</strong> Jewel doesn’t let any app fill your cart for you, so the copied list is what carries over — search each item there and add it, then pay as usual.
+          <strong style={{ color: "var(--text)" }}>Add each item and check out at {store}.</strong> Stores don’t let any app fill your cart for you, so the copied list is what carries over — search each item there and add it, then pay as usual.
         </li>
       </ol>
       <ul className="mt-3 max-h-56 space-y-1 overflow-y-auto rounded-lg px-3 py-2 text-sm" style={{ background: "var(--surface2)", border: "1px solid var(--border)" }}>
@@ -3191,15 +3204,17 @@ function JewelHandoff({
         >
           {copyState === "copied" ? "✓ List copied" : "📋 Copy the list"}
         </button>
-        <a
-          href={jewelUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="rounded-full px-4 py-2 text-sm font-bold"
-          style={{ background: "var(--accent)", color: "var(--accent-ink)" }}
-        >
-          Open Jewel-Osco ↗
-        </a>
+        {order.storeWebsite && (
+          <a
+            href={order.storeWebsite}
+            target="_blank"
+            rel="noreferrer"
+            className="rounded-full px-4 py-2 text-sm font-bold"
+            style={{ background: "var(--accent)", color: "var(--accent-ink)" }}
+          >
+            Open {store} ↗
+          </a>
+        )}
         {onOrdered && (
           <button
             type="button"
@@ -3208,14 +3223,14 @@ function JewelHandoff({
             className="rounded-full px-4 py-2 text-sm font-semibold disabled:opacity-50"
             style={{ background: "var(--surface)", border: "1px solid var(--herb)", color: "var(--herb)" }}
           >
-            ✓ I ordered this at Jewel-Osco
+            ✓ I ordered this at {store}
           </button>
         )}
         {extra}
       </div>
       {copyState === "copied" && (
         <p className="mt-2 text-sm" style={{ color: "var(--herb)" }} role="status">
-          Copied — it’s on your clipboard. On Jewel-Osco’s site, search each item and add it to your cart.
+          Copied — it’s on your clipboard. On {store}’s site, search each item and add it to your cart.
         </p>
       )}
       {copyState === "failed" && (
@@ -3223,7 +3238,7 @@ function JewelHandoff({
           <p className="text-sm font-medium" style={{ color: "var(--accent)" }}>
             Copying isn’t available in this browser — no problem, here’s the list to copy by hand:
           </p>
-          <label htmlFor={`cart-text-${order.id}`} className="sr-only">Your Jewel-Osco list as text</label>
+          <label htmlFor={`cart-text-${order.id}`} className="sr-only">Your {store} list as text</label>
           <textarea
             id={`cart-text-${order.id}`}
             readOnly
@@ -3233,7 +3248,7 @@ function JewelHandoff({
             className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none"
             style={{ background: "var(--surface2)", border: "1px solid var(--border)", color: "var(--text)" }}
           />
-          <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>Tap the box, select all, and copy — then paste it wherever you keep lists, or read it off the screen at Jewel-Osco.</p>
+          <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>Tap the box, select all, and copy — then paste it wherever you keep lists, or read it off the screen at {store}.</p>
         </div>
       )}
     </div>
@@ -3293,6 +3308,10 @@ function RecipeDetail({
   });
   const [jewelOrder, setJewelOrder] = useState<JewelOrder | null>(null);
   const [jewelError, setJewelError] = useState<string | null>(null);
+  // The recipe page builds its cart for the household's default store —
+  // the same one the Shop tab builds for. Its name labels the button.
+  const shopQ = useQuery({ queryKey: ["shop"], queryFn: () => api.getShop({}) });
+  const shopStoreName = shopQ.data?.storeName ?? "your store";
   const jewelMut = useMutation({
     mutationFn: api.buildJewelCart,
     onSuccess: (res) => {
@@ -3304,7 +3323,7 @@ function RecipeDetail({
         setJewelError(res.error ?? "That list could not be built.");
       }
     },
-    onError: () => setJewelError("The Jewel-Osco list could not be built just now. Check your connection and tap the button again — nothing was lost."),
+    onError: () => setJewelError("Your shopping list could not be built just now. Check your connection and tap the button again — nothing was lost."),
   });
   const catMut = useMutation({
     mutationFn: api.setCategories,
@@ -3602,7 +3621,7 @@ function RecipeDetail({
           className="col-span-2 rounded-full py-3 text-base font-bold disabled:opacity-50"
           style={{ background: "var(--herb)", color: "#10240c" }}
         >
-          {jewelMut.isPending ? "Building your Jewel-Osco list…" : "🛒 Shop this recipe at Jewel-Osco"}
+          {jewelMut.isPending ? `Building your ${shopStoreName} list…` : `🛒 Shop this recipe at ${shopStoreName}`}
         </button>
         <button
           type="button"
@@ -3657,9 +3676,8 @@ function RecipeDetail({
         <div className="mt-3 rounded-[var(--radius)] px-4 py-3" style={{ background: "var(--surface)", border: "1px solid var(--herb)" }} role="status">
           <p className="text-sm font-semibold">Your {jewelOrder.storeName} list is ready — {jewelOrder.itemCount} item{jewelOrder.itemCount === 1 ? "" : "s"} for {shownServings} serving{shownServings === 1 ? "" : "s"}.</p>
           <div className="mt-2">
-            <JewelHandoff
+            <StoreHandoff
               order={jewelOrder}
-              jewelUrl={JEWEL_URL}
               extra={(
                 <button type="button" onClick={onGoShop} className="rounded-full px-4 py-2 text-sm font-semibold" style={{ background: "var(--surface2)", border: "1px solid var(--border)" }}>
                   See it on the Shop tab →
@@ -4426,6 +4444,7 @@ function AddRecipe({ onReview, onReviewStaged }: { onReview: (draft: NonNullable
         <label htmlFor="paste-text" className="sr-only">Recipe text</label>
         <textarea
           id="paste-text"
+          {...FIELDS.structureText.text}
           value={pasteText}
           onChange={(e) => setPasteText(e.target.value)}
           rows={5}
@@ -4638,7 +4657,7 @@ function ReviewForm({
       <div className="mt-4 space-y-4">
         <div>
           <label htmlFor="f-title" className="text-sm font-semibold">Recipe name</label>
-          <input id="f-title" type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Grandma’s tomato soup" className={`mt-1 ${inputCls}`} style={inputStyle} />
+          <input id="f-title" type="text" {...FIELDS.createRecipe.title} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Grandma’s tomato soup" className={`mt-1 ${inputCls}`} style={inputStyle} />
         </div>
         <div>
           <label htmlFor="f-desc" className="text-sm font-semibold">Short description <span style={{ color: "var(--dim)" }}>(optional)</span></label>
@@ -4647,15 +4666,15 @@ function ReviewForm({
         <div className="grid grid-cols-3 gap-2">
           <div>
             <label htmlFor="f-servings" className="text-sm font-semibold">Serves</label>
-            <input id="f-servings" type="number" min={1} inputMode="numeric" value={servings} onChange={(e) => setServings(e.target.value)} placeholder="4" className={`mt-1 ${inputCls}`} style={inputStyle} />
+            <input id="f-servings" type="number" {...FIELDS.createRecipe.servings} inputMode="numeric" value={servings} onChange={(e) => setServings(e.target.value)} placeholder="4" className={`mt-1 ${inputCls}`} style={inputStyle} />
           </div>
           <div>
             <label htmlFor="f-prep" className="text-sm font-semibold">Prep (min)</label>
-            <input id="f-prep" type="number" min={0} inputMode="numeric" value={prep} onChange={(e) => setPrep(e.target.value)} placeholder="15" className={`mt-1 ${inputCls}`} style={inputStyle} />
+            <input id="f-prep" type="number" {...FIELDS.createRecipe.prepMinutes} inputMode="numeric" value={prep} onChange={(e) => setPrep(e.target.value)} placeholder="15" className={`mt-1 ${inputCls}`} style={inputStyle} />
           </div>
           <div>
             <label htmlFor="f-cook" className="text-sm font-semibold">Cook (min)</label>
-            <input id="f-cook" type="number" min={0} inputMode="numeric" value={cook} onChange={(e) => setCook(e.target.value)} placeholder="30" className={`mt-1 ${inputCls}`} style={inputStyle} />
+            <input id="f-cook" type="number" {...FIELDS.createRecipe.cookMinutes} inputMode="numeric" value={cook} onChange={(e) => setCook(e.target.value)} placeholder="30" className={`mt-1 ${inputCls}`} style={inputStyle} />
           </div>
         </div>
         <div>
@@ -4703,6 +4722,7 @@ function ReviewForm({
             <input
               id="new-collection"
               type="text"
+              {...FIELDS.createCollection.name}
               value={newCollection}
               onChange={(e) => setNewCollection(e.target.value)}
               placeholder="New collection — e.g. Weeknight dinners"
@@ -4898,137 +4918,147 @@ function SettingsView({
       <h1 className="font-display text-3xl font-bold">Settings</h1>
 
       {profile && (
-        <section className="mt-4 rounded-[var(--radius)] px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }} aria-label="Your profile">
-          <h2 className="font-display text-xl font-bold">👤 Your profile</h2>
-          <div className="mt-3 flex items-center gap-3">
-            <Avatar name={profile.displayName || profile.username} photoData={profile.photoData} photoUrl={profile.photoUrl} size={64} />
-            <div className="min-w-0">
-              <p className="truncate text-lg font-bold">{profile.displayName || profile.username}</p>
-              <p className="text-sm" style={{ color: "var(--dim)" }}>@{profile.username}</p>
-              <p className="font-display text-base font-bold tracking-wide">{profile.kcId}</p>
+        <section className="mt-4 overflow-hidden rounded-[var(--radius)]" style={{ background: "var(--surface)", border: "1px solid var(--border)" }} aria-label="Your profile">
+          {/* Identity — one calm block: photo, name, and code. Nothing else competes with it. */}
+          <div className="px-5 pb-5 pt-6 text-center">
+            <div className="flex justify-center">
+              <Avatar name={profile.displayName || profile.username} photoData={profile.photoData} photoUrl={profile.photoUrl} size={72} />
             </div>
-          </div>
-          <div className="mt-2 flex flex-wrap gap-2">
+            <p className="mt-3 truncate text-xl font-bold">{profile.displayName || profile.username}</p>
+            <p className="mt-0.5 text-sm" style={{ color: "var(--dim)" }}>@{profile.username}</p>
+            <p className="mx-auto mt-3 inline-block rounded-full px-3.5 py-1.5 font-mono text-sm font-bold tracking-widest" style={{ background: "var(--surface2)", border: "1px solid var(--border)" }}>{profile.kcId}</p>
+            <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>Your Kitchen Companion code — give it to friends so they can add you.</p>
             <button
               type="button"
               onClick={onViewProfile}
-              className="rounded-full px-4 py-2 text-sm font-bold"
+              className="mt-4 w-full rounded-full px-4 py-2.5 text-sm font-bold"
               style={{ background: "var(--herb)", color: "#10240c" }}
             >
               View my profile page
             </button>
-            <button
-              type="button"
-              onClick={async () => setCodeCopied(await copyText(profile.kcId))}
-              className="rounded-full px-4 py-2 text-sm font-semibold"
-              style={{ background: "var(--surface2)", color: "var(--text)", border: "1px solid var(--border)" }}
-            >
-              {codeCopied ? "✓ Code copied" : "📋 Copy my code"}
-            </button>
-            <button
-              type="button"
-              onClick={() => profilePhotoRef.current?.click()}
-              disabled={profileBusy}
-              className="rounded-full px-4 py-2 text-sm font-semibold disabled:opacity-50"
-              style={{ background: "var(--surface2)", color: "var(--text)", border: "1px solid var(--border)" }}
-            >
-              Change my photo
-            </button>
-            <input
-              ref={profilePhotoRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              aria-label="Choose a new profile photo"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                e.target.value = "";
-                if (f) void savePhoto(f);
-              }}
-            />
-          </div>
-
-          <label className="mt-4 block text-sm font-bold" htmlFor="settings-display-name">Your name, as friends see it</label>
-          <div className="mt-1 flex gap-2">
-            <input
-              id="settings-display-name"
-              value={displayNameDraft ?? profile.displayName}
-              onChange={(e) => setDisplayNameDraft(e.target.value)}
-              className="min-w-0 flex-1 rounded-lg px-3 py-2 text-sm outline-none"
-              style={{ background: "var(--surface2)", border: "1px solid var(--border)", color: "var(--text)" }}
-            />
-            <button
-              type="button"
-              onClick={() => void saveDisplayName()}
-              disabled={profileBusy}
-              className="rounded-full px-4 py-2 text-sm font-semibold disabled:opacity-50"
-              style={{ background: "var(--surface2)", color: "var(--text)", border: "1px solid var(--border)" }}
-            >
-              Save name
-            </button>
-          </div>
-
-          <details className="mt-4">
-            <summary className="cursor-pointer text-sm font-bold">Change my username</summary>
-            <p className="mt-1 text-sm" style={{ color: "var(--dim)" }}>
-              Take care here: your username is how friends find you by name. Your Kitchen Companion
-              code — {profile.kcId} — never changes, so anyone who has your code still finds you.
-              {!friendsOnline && " (Friends aren't switched on yet, so the new name is checked against everyone the moment they are.)"}
-            </p>
-            <div className="mt-2 flex gap-2">
-              <label className="sr-only" htmlFor="settings-username">New username</label>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={async () => setCodeCopied(await copyText(profile.kcId))}
+                className="rounded-full px-3 py-2.5 text-sm font-semibold"
+                style={{ background: "var(--surface2)", color: "var(--text)", border: "1px solid var(--border)" }}
+              >
+                {codeCopied ? "✓ Copied" : "Copy my code"}
+              </button>
+              <button
+                type="button"
+                onClick={() => profilePhotoRef.current?.click()}
+                disabled={profileBusy}
+                className="rounded-full px-3 py-2.5 text-sm font-semibold disabled:opacity-50"
+                style={{ background: "var(--surface2)", color: "var(--text)", border: "1px solid var(--border)" }}
+              >
+                Change photo
+              </button>
               <input
-                id="settings-username"
-                value={usernameDraft}
-                onChange={(e) => { setUsernameDraft(e.target.value); setConfirmingName(false); }}
-                placeholder={profile.username}
-                autoCapitalize="off"
-                autoCorrect="off"
-                className="min-w-0 flex-1 rounded-lg px-3 py-2 text-sm outline-none"
+                ref={profilePhotoRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                aria-label="Choose a new profile photo"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = "";
+                  if (f) void savePhoto(f);
+                }}
+              />
+            </div>
+            {profileMsg && <p className="mt-3 text-sm" role="status" style={{ color: "var(--herb)" }}>{profileMsg}</p>}
+          </div>
+
+          {/* Edit — the name field on its own quiet row. */}
+          <div className="px-5 py-4" style={{ borderTop: "1px solid var(--border)" }}>
+            <label className="block text-sm font-bold" htmlFor="settings-display-name">Your name, as friends see it</label>
+            <div className="mt-2 flex gap-2">
+              <input
+                id="settings-display-name"
+                {...FIELDS.updateProfile.displayName}
+                value={displayNameDraft ?? profile.displayName}
+                onChange={(e) => setDisplayNameDraft(e.target.value)}
+                className="min-w-0 flex-1 rounded-lg px-3 py-2.5 text-sm outline-none"
                 style={{ background: "var(--surface2)", border: "1px solid var(--border)", color: "var(--text)" }}
               />
               <button
                 type="button"
-                onClick={() => (confirmingName ? void saveUsername() : setConfirmingName(true))}
-                disabled={profileBusy || !usernameDraft.trim()}
-                className="rounded-full px-4 py-2 text-sm font-semibold disabled:opacity-50"
-                style={{ background: "var(--surface2)", color: confirmingName ? "var(--accent)" : "var(--text)", border: "1px solid var(--border)" }}
-              >
-                {confirmingName ? "Tap again to change it" : "Change username"}
-              </button>
-            </div>
-          </details>
-
-          {recoveryKey && (
-            <details className="mt-4">
-              <summary className="cursor-pointer text-sm font-bold">🔑 My private backup key</summary>
-              <p className="font-display mt-2 text-xl font-bold tracking-wide">{recoveryKey}</p>
-              <p className="mt-1 text-sm" style={{ color: "var(--dim)" }}>
-                This is NOT your friend code — it’s private. It’s the only thing that can open your
-                server backup if this app copy is ever lost and rebuilt. Don’t give it out like your
-                code; keep it for yourself.
-              </p>
-              <button
-                type="button"
-                onClick={async () => setKeyCopied(await copyText(recoveryKey))}
-                className="mt-2 rounded-full px-4 py-2 text-sm font-semibold"
+                onClick={() => void saveDisplayName()}
+                disabled={profileBusy}
+                className="shrink-0 rounded-full px-4 py-2.5 text-sm font-semibold disabled:opacity-50"
                 style={{ background: "var(--surface2)", color: "var(--text)", border: "1px solid var(--border)" }}
               >
-                {keyCopied ? "✓ Key copied" : "📋 Copy my backup key"}
+                Save
               </button>
+            </div>
+          </div>
+
+          {/* Less-used options — one tidy list, each opening only when tapped. */}
+          <div style={{ borderTop: "1px solid var(--border)" }}>
+            <details className="px-5 py-3.5">
+              <summary className="cursor-pointer text-sm font-semibold">Change my username</summary>
+              <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+                Take care here: your username is how friends find you by name. Your Kitchen Companion
+                code — {profile.kcId} — never changes, so anyone who has your code still finds you.
+                {!friendsOnline && " (Friends aren't switched on yet, so the new name is checked against everyone the moment they are.)"}
+              </p>
+              <div className="mt-3 flex gap-2">
+                <label className="sr-only" htmlFor="settings-username">New username</label>
+                <input
+                  id="settings-username"
+                  {...FIELDS.changeUsername.username}
+                  value={usernameDraft}
+                  onChange={(e) => { setUsernameDraft(e.target.value); setConfirmingName(false); }}
+                  placeholder={profile.username}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  className="min-w-0 flex-1 rounded-lg px-3 py-2.5 text-sm outline-none"
+                  style={{ background: "var(--surface2)", border: "1px solid var(--border)", color: "var(--text)" }}
+                />
+                <button
+                  type="button"
+                  onClick={() => (confirmingName ? void saveUsername() : setConfirmingName(true))}
+                  disabled={profileBusy || !usernameDraft.trim()}
+                  className="shrink-0 rounded-full px-4 py-2.5 text-sm font-semibold disabled:opacity-50"
+                  style={{ background: "var(--surface2)", color: confirmingName ? "var(--accent)" : "var(--text)", border: "1px solid var(--border)" }}
+                >
+                  {confirmingName ? "Tap again to change it" : "Change"}
+                </button>
+              </div>
             </details>
-          )}
 
-          <button
-            type="button"
-            onClick={onShowTutorial}
-            className="mt-4 rounded-full px-4 py-2 text-sm font-semibold"
-            style={{ background: "var(--surface2)", color: "var(--text)", border: "1px solid var(--border)" }}
-          >
-            🎓 Show the tutorial again
-          </button>
+            {recoveryKey && (
+              <details className="px-5 py-3.5" style={{ borderTop: "1px solid var(--border)" }}>
+                <summary className="cursor-pointer text-sm font-semibold">My private backup key</summary>
+                <p className="font-display mt-3 text-xl font-bold tracking-wide">{recoveryKey}</p>
+                <p className="mt-1 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+                  This is NOT your friend code — it’s private. It’s the only thing that can open your
+                  server backup if this app copy is ever lost and rebuilt. Don’t give it out like your
+                  code; keep it for yourself.
+                </p>
+                <button
+                  type="button"
+                  onClick={async () => setKeyCopied(await copyText(recoveryKey))}
+                  className="mt-3 rounded-full px-4 py-2.5 text-sm font-semibold"
+                  style={{ background: "var(--surface2)", color: "var(--text)", border: "1px solid var(--border)" }}
+                >
+                  {keyCopied ? "✓ Key copied" : "Copy my backup key"}
+                </button>
+              </details>
+            )}
 
-          {profileMsg && <p className="mt-2 text-sm" role="status" style={{ color: "var(--herb)" }}>{profileMsg}</p>}
+            <div className="px-5 py-3.5" style={{ borderTop: "1px solid var(--border)" }}>
+              <button
+                type="button"
+                onClick={onShowTutorial}
+                className="text-sm font-semibold"
+                style={{ color: "var(--text)" }}
+              >
+                Show the tutorial again
+              </button>
+            </div>
+          </div>
         </section>
       )}
 
@@ -5150,23 +5180,21 @@ function SettingsView({
           </p>
         )}
 
-        <h3 className="mt-5 text-base font-bold">📖 What’s new — the change log</h3>
+        <h3 className="mt-5 text-base font-bold">📖 What’s new — the latest update</h3>
         <p className="mt-1 text-sm" style={{ color: "var(--dim)" }}>
-          Everything each update brought, in plain words — newest first.
+          Just the newest update, in plain words.
         </p>
-        <div className="mt-3 space-y-4">
-          {CHANGELOG.map((v) => (
-            <div key={v.version}>
-              <p className="text-sm font-bold">
-                Version {v.version} · {prettyDate(v.date)}
-                {v.version === APP_VERSION ? <span className="font-normal" style={{ color: "var(--herb)" }}> — the one you’re using</span> : null}
-              </p>
-              <ul className="mt-1 list-disc space-y-1 pl-5 text-sm" style={{ color: "var(--dim)" }}>
-                {v.notes.map((n) => <li key={n}>{n}</li>)}
-              </ul>
-            </div>
-          ))}
-        </div>
+        {CHANGELOG[0] && (
+          <div className="mt-3">
+            <p className="text-sm font-bold">
+              Version {CHANGELOG[0].version} · {prettyDate(CHANGELOG[0].date)}
+              {CHANGELOG[0].version === APP_VERSION ? <span className="font-normal" style={{ color: "var(--herb)" }}> — the one you’re using</span> : null}
+            </p>
+            <ul className="mt-1 list-disc space-y-1 pl-5 text-sm" style={{ color: "var(--dim)" }}>
+              {CHANGELOG[0].notes.map((n) => <li key={n}>{n}</li>)}
+            </ul>
+          </div>
+        )}
       </section>
 
       <section className="mt-4 rounded-[var(--radius)] px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }} aria-label="Share Kitchen Companion">
@@ -5300,7 +5328,7 @@ function SettingsView({
           Kitchen Companion UAT · Version {APP_VERSION}. Your recipes live in this app, in your own
           Muse account. They are backed up automatically inside the app, and you can download a
           complete backup — recipes and photos together — any time from Backup &amp; safety, just above.
-          What each version brought is in the change log under App updates, just above.
+          What’s new in the latest update is under App updates, just above.
         </p>
       </section>
     </div>
@@ -5530,36 +5558,93 @@ function Planner({ recipes, onOpen }: { recipes: Recipe[]; onOpen: (id: number) 
   );
 }
 
-// ---------- Jewel-Osco checkout handoff ----------
-// Jewel-Osco has no public API for other apps, so this is a handoff, not a
-// sync: the cart is built here from the shopping list (or straight from a
-// recipe), then Liz opens Jewel-Osco's own site, signs in there — her
-// password never comes into this app — and reviews and pays there herself.
+// ---------- grocery-store checkout handoff ----------
+// No grocery store offers other apps a way into its checkout, so this is
+// a handoff, not a sync: the cart is built here from the shopping list
+// (or straight from a recipe), then the cook opens their store's own
+// site, signs in there — their password never comes into this app — and
+// reviews and pays there themselves. Any store works this way: the
+// household keeps a list of the stores it shops at (Jewel-Osco is simply
+// where Liz's list starts), finds real stores near their own town with
+// the finder below, and picks one default store that carts are built
+// for.
 
-function JewelShop({ uncheckedCount }: { uncheckedCount: number }) {
+function StoreShop({ uncheckedCount }: { uncheckedCount: number }) {
   const queryClient = useQueryClient();
   const shopQ = useQuery({ queryKey: ["shop"], queryFn: () => api.getShop({}) });
-  const [storeName, setStoreName] = useState("");
-  const [storeLocation, setStoreLocation] = useState("");
-  const [storeDirty, setStoreDirty] = useState(false);
   const [cart, setCart] = useState<JewelOrder | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (shopQ.data && !storeDirty) {
-      setStoreName(shopQ.data.storeName);
-      setStoreLocation(shopQ.data.storeLocation);
-    }
-  }, [shopQ.data, storeDirty]);
+  // Store editor (one store at a time, opened from its row).
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editLocation, setEditLocation] = useState("");
+  const [editWebsite, setEditWebsite] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<number | null>(null);
+
+  // Store finder.
+  const [near, setNear] = useState("");
+  const [nearError, setNearError] = useState<string | null>(null);
+  const [search, setSearch] = useState<{ areaLabel: string; results: StoreResult[] } | null>(null);
+  const [addedKeys, setAddedKeys] = useState<Set<string>>(new Set());
+
+  // Add-by-hand form.
+  const [handOpen, setHandOpen] = useState(false);
+  const [handName, setHandName] = useState("");
+  const [handLocation, setHandLocation] = useState("");
+  const [handWebsite, setHandWebsite] = useState("");
+  const [handError, setHandError] = useState<string | null>(null);
 
   const invalidateShop = () => queryClient.invalidateQueries({ queryKey: ["shop"] });
-  const saveStoreMut = useMutation({
-    mutationFn: api.setStore,
-    onSuccess: () => { invalidateShop(); setStoreDirty(false); setNotice("Store saved."); },
-    onError: () => setNotice("The store could not be saved — try again."),
+  const stores = shopQ.data?.stores ?? [];
+  const defaultStore = stores.find((s) => s.isDefault) ?? stores[0] ?? null;
+
+  const searchMut = useMutation({
+    mutationFn: api.searchStores,
+    onSuccess: (res) => {
+      if (res.ok) {
+        setSearch({ areaLabel: res.areaLabel, results: res.results });
+        setNearError(null);
+      } else {
+        setSearch(null);
+        setNearError(res.error ?? "The store finder couldn't search just now.");
+      }
+    },
+    onError: () => { setSearch(null); setNearError("The store finder couldn't be reached just now. Check your connection and try again."); },
+  });
+  const addStoreMut = useMutation({
+    mutationFn: api.addStore,
+    onSuccess: (res) => {
+      invalidateShop();
+      setNotice(`${res.store.name} is on your store list now.`);
+    },
+    onError: (error) => setNotice(error.message),
+  });
+  const updateStoreMut = useMutation({
+    mutationFn: api.updateStore,
+    onSuccess: () => { invalidateShop(); setEditingId(null); setEditError(null); setNotice("Store saved."); },
+    onError: (error) => setEditError(error.message),
+  });
+  const removeStoreMut = useMutation({
+    mutationFn: api.removeStore,
+    onSuccess: (res) => {
+      invalidateShop();
+      setConfirmRemoveId(null);
+      setNotice(res.ok ? "Store removed." : (res.error ?? "That store could not be removed."));
+    },
+    onError: (error) => setNotice(error.message),
+  });
+  const defaultMut = useMutation({
+    mutationFn: api.setDefaultStore,
+    onSuccess: (res) => {
+      invalidateShop();
+      if (!res.ok) setNotice(res.error ?? "That store could not be made your main store.");
+    },
+    onError: (error) => setNotice(error.message),
   });
   const buildMut = useMutation({
-    mutationFn: () => api.buildJewelCart({ recipeId: null, servings: null }),
+    mutationFn: () => api.buildJewelCart({ recipeId: null, servings: null, storeId: null }),
     onSuccess: (res) => {
       if (res.ok && res.order) {
         setCart(res.order);
@@ -5573,13 +5658,14 @@ function JewelShop({ uncheckedCount }: { uncheckedCount: number }) {
   });
   const sentMut = useMutation({
     mutationFn: api.markJewelOrderSent,
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
       invalidateShop();
       queryClient.invalidateQueries({ queryKey: ["grocery"] });
+      const orderedStore = shopQ.data?.orders.find((o) => o.id === vars.id)?.storeName ?? "your store";
       setCart(null);
       setNotice(res.cleared > 0
-        ? `Marked as ordered at ${storeName || "Jewel-Osco"} — and cleared those ${res.cleared} item${res.cleared === 1 ? "" : "s"} off this list.`
-        : `Marked as ordered at ${storeName || "Jewel-Osco"}.`);
+        ? `Marked as ordered at ${orderedStore} — and cleared those ${res.cleared} item${res.cleared === 1 ? "" : "s"} off this list.`
+        : `Marked as ordered at ${orderedStore}.`);
     },
     onError: () => setNotice("That could not be marked — try again."),
   });
@@ -5594,52 +5680,337 @@ function JewelShop({ uncheckedCount }: { uncheckedCount: number }) {
   const orders = shopQ.data?.orders ?? [];
   const shownCart = cart ?? orders.find((o) => o.status === "built") ?? null;
   const pastOrders = orders.filter((o) => o.id !== shownCart?.id);
+  const mainName = defaultStore?.name ?? "your store";
+
+  const resultKey = (r: StoreResult) => `${r.name.toLowerCase()}|${r.address.toLowerCase()}`;
+  const alreadySaved = (r: StoreResult) =>
+    addedKeys.has(resultKey(r))
+    || stores.some((s) => s.name.toLowerCase() === r.name.toLowerCase()
+      && (s.address.toLowerCase() === r.address.toLowerCase() || (r.address === "" && s.location === r.location)));
+
+  const openEditor = (s: Store) => {
+    setEditingId(s.id);
+    setEditName(s.name);
+    setEditLocation(s.location);
+    setEditWebsite(s.website ?? "");
+    setEditError(null);
+    setConfirmRemoveId(null);
+  };
+
+  const saveEdit = () => {
+    if (editingId == null) return;
+    if (!editName.trim()) { setEditError("Give the store a name first."); return; }
+    updateStoreMut.mutate({
+      id: editingId,
+      name: editName.trim(),
+      location: editLocation.trim(),
+      address: stores.find((s) => s.id === editingId)?.address ?? "",
+      website: editWebsite.trim() ? editWebsite.trim() : null,
+    });
+  };
+
+  const runSearch = () => {
+    if (!near.trim()) { setNearError("Type your town and state, or a ZIP code, first — like “Charlotte, NC”."); return; }
+    setNearError(null);
+    searchMut.mutate({ near: near.trim() });
+  };
+
+  const addByHand = () => {
+    if (!handName.trim()) { setHandError("Give the store a name first."); return; }
+    setHandError(null);
+    addStoreMut.mutate(
+      {
+        name: handName.trim(),
+        location: handLocation.trim(),
+        address: "",
+        website: handWebsite.trim() ? handWebsite.trim() : null,
+        makeDefault: false,
+      },
+      {
+        onSuccess: () => { setHandName(""); setHandLocation(""); setHandWebsite(""); setHandOpen(false); },
+      },
+    );
+  };
 
   return (
-    <section className="mt-4 rounded-[var(--radius)] px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--herb)" }} aria-label="Shop at Jewel-Osco">
-      <h2 className="font-display text-xl font-bold">🛒 Shop at {storeName || "Jewel-Osco"}</h2>
+    <section className="mt-4 rounded-[var(--radius)] px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--herb)" }} aria-label={`Shop at ${mainName}`}>
+      <h2 className="font-display text-xl font-bold">🛒 Shop at {mainName}</h2>
       <p className="mt-1 text-sm" style={{ color: "var(--dim)" }}>
-        Your store is {storeName || "Jewel-Osco"}{storeLocation ? ` in ${storeLocation}` : ""}. Jewel-Osco doesn’t offer
-        other apps a way into its checkout, so Kitchen Companion builds your cart here — then you take it to
-        Jewel-Osco’s own site, sign in with your own account there (your password never comes into this app),
-        and review and pay there. The final checkout is always yours.
+        Grocery stores don’t offer other apps a way into their checkout, so Kitchen Companion builds
+        your cart here — then you take it to your store’s own site, sign in with your own account
+        there (your password never comes into this app), and review and pay there. The final
+        checkout is always yours.
       </p>
 
-      <div className="mt-3 grid grid-cols-2 gap-2">
-        <div>
-          <label htmlFor="store-name" className="text-xs font-semibold" style={{ color: "var(--dim)" }}>Store</label>
+      <h3 className="mt-4 text-sm font-bold">Your stores</h3>
+      <p className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>
+        Keep every store you shop at. Your <strong style={{ color: "var(--text)" }}>main store</strong> is the one new carts are built for.
+      </p>
+      <ul className="mt-2 space-y-2">
+        {stores.map((s) => (
+          <li key={s.id} className="rounded-lg px-3 py-2.5" style={{ background: "var(--surface2)", border: `1px solid ${s.isDefault ? "var(--herb)" : "var(--border)"}` }}>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-sm font-bold">
+                  {s.name}
+                  {s.isDefault && <span className="ml-2 rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--herb)", color: "#10240c" }}>Main store</span>}
+                </p>
+                {(s.address || s.location) && (
+                  <p className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{s.address || s.location}</p>
+                )}
+                {s.website && (
+                  <a href={s.website} target="_blank" rel="noreferrer" className="mt-0.5 inline-block text-xs font-semibold underline" style={{ color: "var(--accent)" }}>
+                    Open {s.name} ↗
+                  </a>
+                )}
+              </div>
+              <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                {!s.isDefault && (
+                  <button
+                    type="button"
+                    disabled={defaultMut.isPending}
+                    onClick={() => defaultMut.mutate({ id: s.id })}
+                    className="rounded-full px-3 py-1 text-xs font-semibold disabled:opacity-50"
+                    style={{ background: "var(--surface)", border: "1px solid var(--border)" }}
+                  >
+                    Make main store
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => (editingId === s.id ? setEditingId(null) : openEditor(s))}
+                  aria-expanded={editingId === s.id}
+                  className="rounded-full px-3 py-1 text-xs font-semibold"
+                  style={{ background: "var(--surface)", border: "1px solid var(--border)" }}
+                >
+                  Edit
+                </button>
+                {stores.length > 1 && (
+                  <button
+                    type="button"
+                    disabled={removeStoreMut.isPending}
+                    onClick={() => (confirmRemoveId === s.id ? removeStoreMut.mutate({ id: s.id }) : setConfirmRemoveId(s.id))}
+                    className="rounded-full px-3 py-1 text-xs font-semibold disabled:opacity-50"
+                    style={{ background: "var(--surface)", border: "1px solid var(--border)", color: confirmRemoveId === s.id ? "var(--accent)" : "var(--text)" }}
+                  >
+                    {confirmRemoveId === s.id ? "Tap again to remove" : "Remove"}
+                  </button>
+                )}
+              </div>
+            </div>
+            {editingId === s.id && (
+              <div className="kc-pop mt-2 grid gap-2">
+                <div>
+                  <label htmlFor={`edit-store-name-${s.id}`} className="text-xs font-semibold" style={{ color: "var(--dim)" }}>Store name</label>
+                  <input
+                    id={`edit-store-name-${s.id}`}
+                    type="text"
+                    {...FIELDS.updateStore.name}
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none"
+                    style={{ background: "var(--surface)", border: "1px solid var(--border)", color: "var(--text)" }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor={`edit-store-town-${s.id}`} className="text-xs font-semibold" style={{ color: "var(--dim)" }}>Town</label>
+                  <input
+                    id={`edit-store-town-${s.id}`}
+                    type="text"
+                    {...FIELDS.updateStore.location}
+                    value={editLocation}
+                    onChange={(e) => setEditLocation(e.target.value)}
+                    className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none"
+                    style={{ background: "var(--surface)", border: "1px solid var(--border)", color: "var(--text)" }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor={`edit-store-site-${s.id}`} className="text-xs font-semibold" style={{ color: "var(--dim)" }}>Store website (optional)</label>
+                  <input
+                    id={`edit-store-site-${s.id}`}
+                    type="url"
+                    inputMode="url"
+                    {...FIELDS.updateStore.website}
+                    value={editWebsite}
+                    onChange={(e) => setEditWebsite(e.target.value)}
+                    placeholder="https://…"
+                    className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none"
+                    style={{ background: "var(--surface)", border: "1px solid var(--border)", color: "var(--text)" }}
+                  />
+                </div>
+                {editError && <p className="text-sm font-medium" style={{ color: "var(--accent)" }} role="alert">{editError}</p>}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={updateStoreMut.isPending}
+                    onClick={saveEdit}
+                    className="rounded-full px-4 py-2 text-sm font-semibold disabled:opacity-50"
+                    style={{ background: "var(--herb)", color: "#10240c" }}
+                  >
+                    Save store
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingId(null)}
+                    className="rounded-full px-4 py-2 text-sm font-semibold"
+                    style={{ background: "var(--surface)", border: "1px solid var(--border)" }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+
+      <div className="mt-4 rounded-lg px-3 py-3" style={{ background: "var(--surface2)", border: "1px dashed var(--border)" }}>
+        <h3 className="text-sm font-bold">🔎 Find stores near you</h3>
+        <p className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>
+          Type your town — or wherever you shop — and pick from the real grocery stores there.
+        </p>
+        <div className="mt-2 flex gap-2">
+          <label htmlFor="store-near" className="sr-only">Your town and state, or ZIP code</label>
           <input
-            id="store-name"
+            id="store-near"
             type="text"
-            value={storeName}
-            onChange={(e) => { setStoreName(e.target.value); setStoreDirty(true); }}
-            className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none"
-            style={{ background: "var(--surface2)", border: "1px solid var(--border)", color: "var(--text)" }}
+            {...FIELDS.searchStores.near}
+            value={near}
+            onChange={(e) => setNear(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); runSearch(); } }}
+            placeholder="e.g. Charlotte, NC or 28202"
+            className="min-w-0 flex-1 rounded-lg px-3 py-2.5 text-base outline-none"
+            style={{ background: "var(--surface)", border: "1px solid var(--border)", color: "var(--text)" }}
           />
+          <button
+            type="button"
+            disabled={searchMut.isPending}
+            onClick={runSearch}
+            className="rounded-full px-4 py-2 text-sm font-bold disabled:opacity-50"
+            style={{ background: "var(--accent)", color: "var(--accent-ink)" }}
+          >
+            {searchMut.isPending ? "Looking…" : "Find stores"}
+          </button>
         </div>
-        <div>
-          <label htmlFor="store-location" className="text-xs font-semibold" style={{ color: "var(--dim)" }}>Town</label>
-          <input
-            id="store-location"
-            type="text"
-            value={storeLocation}
-            onChange={(e) => { setStoreLocation(e.target.value); setStoreDirty(true); }}
-            className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none"
-            style={{ background: "var(--surface2)", border: "1px solid var(--border)", color: "var(--text)" }}
-          />
-        </div>
+        {nearError && <p className="mt-2 text-sm font-medium" style={{ color: "var(--accent)" }} role="alert">{nearError}</p>}
+        {searchMut.isPending && (
+          <p className="mt-2 text-sm" style={{ color: "var(--dim)" }} role="status">Looking for grocery stores near {near.trim()} — this can take a few seconds…</p>
+        )}
+        {search && !searchMut.isPending && (
+          <div className="mt-2">
+            {search.results.length === 0 ? (
+              <p className="text-sm" style={{ color: "var(--dim)" }}>
+                No grocery stores turned up near {search.areaLabel}. You can still add your store by hand below — type its name and town.
+              </p>
+            ) : (
+              <>
+                <p className="text-sm font-semibold">Grocery stores near {search.areaLabel}</p>
+                <ul className="mt-1.5 space-y-1.5">
+                  {search.results.map((r) => {
+                    const saved = alreadySaved(r);
+                    return (
+                      <li key={resultKey(r)} className="flex items-center justify-between gap-2 rounded-lg px-3 py-2" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-semibold">{r.name}</span>
+                          <span className="block text-xs" style={{ color: "var(--dim)" }}>
+                            {[r.address || r.location, r.distanceMiles != null ? `${r.distanceMiles} mi` : ""].filter(Boolean).join(" · ")}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          disabled={saved || addStoreMut.isPending}
+                          onClick={() => addStoreMut.mutate(
+                            { name: r.name, location: r.location, address: r.address, website: r.website, makeDefault: false },
+                            { onSuccess: () => setAddedKeys((prev) => new Set(prev).add(resultKey(r))) },
+                          )}
+                          className="shrink-0 rounded-full px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+                          style={{ background: saved ? "var(--surface2)" : "var(--herb)", color: saved ? "var(--dim)" : "#10240c", border: "1px solid var(--border)" }}
+                        >
+                          {saved ? "✓ On your list" : "＋ Add"}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
+            <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>Store details from OpenStreetMap, the free map anyone can edit — if a store is missing or a detail looks off, you can fix it with Edit once it’s on your list.</p>
+          </div>
+        )}
+        {!handOpen ? (
+          <button
+            type="button"
+            onClick={() => setHandOpen(true)}
+            className="mt-3 text-sm font-semibold underline"
+            style={{ color: "var(--accent)" }}
+          >
+            Can’t find your store? Add it by hand
+          </button>
+        ) : (
+          <div className="kc-pop mt-3 grid gap-2">
+            <div>
+              <label htmlFor="hand-store-name" className="text-xs font-semibold" style={{ color: "var(--dim)" }}>Store name</label>
+              <input
+                id="hand-store-name"
+                type="text"
+                {...FIELDS.addStore.name}
+                value={handName}
+                onChange={(e) => setHandName(e.target.value)}
+                placeholder="e.g. Publix"
+                className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none"
+                style={{ background: "var(--surface)", border: "1px solid var(--border)", color: "var(--text)" }}
+              />
+            </div>
+            <div>
+              <label htmlFor="hand-store-town" className="text-xs font-semibold" style={{ color: "var(--dim)" }}>Town</label>
+              <input
+                id="hand-store-town"
+                type="text"
+                {...FIELDS.addStore.location}
+                value={handLocation}
+                onChange={(e) => setHandLocation(e.target.value)}
+                placeholder="e.g. Charlotte, NC"
+                className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none"
+                style={{ background: "var(--surface)", border: "1px solid var(--border)", color: "var(--text)" }}
+              />
+            </div>
+            <div>
+              <label htmlFor="hand-store-site" className="text-xs font-semibold" style={{ color: "var(--dim)" }}>Store website (optional)</label>
+              <input
+                id="hand-store-site"
+                type="url"
+                inputMode="url"
+                {...FIELDS.addStore.website}
+                value={handWebsite}
+                onChange={(e) => setHandWebsite(e.target.value)}
+                placeholder="https://…"
+                className="mt-1 w-full rounded-lg px-3 py-2 text-sm outline-none"
+                style={{ background: "var(--surface)", border: "1px solid var(--border)", color: "var(--text)" }}
+              />
+            </div>
+            {handError && <p className="text-sm font-medium" style={{ color: "var(--accent)" }} role="alert">{handError}</p>}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={addStoreMut.isPending}
+                onClick={addByHand}
+                className="rounded-full px-4 py-2 text-sm font-semibold disabled:opacity-50"
+                style={{ background: "var(--herb)", color: "#10240c" }}
+              >
+                Add this store
+              </button>
+              <button
+                type="button"
+                onClick={() => setHandOpen(false)}
+                className="rounded-full px-4 py-2 text-sm font-semibold"
+                style={{ background: "var(--surface)", border: "1px solid var(--border)" }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
       </div>
-      {storeDirty && (
-        <button
-          type="button"
-          disabled={!storeName.trim() || saveStoreMut.isPending}
-          onClick={() => saveStoreMut.mutate({ storeName: storeName.trim(), storeLocation: storeLocation.trim() })}
-          className="mt-2 rounded-full px-4 py-2 text-sm font-semibold disabled:opacity-40"
-          style={{ background: "var(--surface2)", border: "1px solid var(--border)" }}
-        >
-          Save store
-        </button>
-      )}
 
       <button
         type="button"
@@ -5651,8 +6022,8 @@ function JewelShop({ uncheckedCount }: { uncheckedCount: number }) {
         {buildMut.isPending
           ? "Building your cart…"
           : uncheckedCount === 0
-            ? "Add items to the list to build a Jewel-Osco cart"
-            : `Build my Jewel-Osco cart (${uncheckedCount} item${uncheckedCount === 1 ? "" : "s"})`}
+            ? `Add items to the list to build a ${mainName} cart`
+            : `Build my ${mainName} cart (${uncheckedCount} item${uncheckedCount === 1 ? "" : "s"})`}
       </button>
 
       {shownCart && (
@@ -5661,9 +6032,8 @@ function JewelShop({ uncheckedCount }: { uncheckedCount: number }) {
             {shownCart.storeName} list · {shownCart.itemCount} item{shownCart.itemCount === 1 ? "" : "s"} · built {new Date(shownCart.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
           </p>
           <div className="mt-2">
-            <JewelHandoff
+            <StoreHandoff
               order={shownCart}
-              jewelUrl={shopQ.data?.jewelUrl ?? JEWEL_URL}
               ordering={sentMut.isPending}
               onOrdered={() => sentMut.mutate({ id: shownCart.id })}
             />
@@ -5678,12 +6048,12 @@ function JewelShop({ uncheckedCount }: { uncheckedCount: number }) {
 
       {pastOrders.length > 0 && (
         <div className="mt-3">
-          <h3 className="text-sm font-semibold" style={{ color: "var(--dim)" }}>Past Jewel-Osco carts</h3>
+          <h3 className="text-sm font-semibold" style={{ color: "var(--dim)" }}>Past carts</h3>
           <ul className="mt-1 space-y-1">
             {pastOrders.map((o) => (
               <li key={o.id} className="flex items-center justify-between gap-2 text-sm">
                 <span>
-                  {new Date(o.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })} · {o.itemCount} item{o.itemCount === 1 ? "" : "s"} ·{" "}
+                  {new Date(o.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })} · {o.storeName} · {o.itemCount} item{o.itemCount === 1 ? "" : "s"} ·{" "}
                   <span style={{ color: o.status === "sent" ? "var(--herb)" : "var(--dim)" }}>
                     {o.status === "sent" ? "ordered ✓" : "built, not ordered"}
                   </span>
@@ -5701,7 +6071,7 @@ function JewelShop({ uncheckedCount }: { uncheckedCount: number }) {
                   )}
                   <button
                     type="button"
-                    aria-label={`Delete Jewel-Osco cart from ${new Date(o.createdAt).toLocaleDateString()}`}
+                    aria-label={`Delete cart for ${o.storeName} from ${new Date(o.createdAt).toLocaleDateString()}`}
                     onClick={() => deleteOrderMut.mutate({ id: o.id })}
                     className="flex h-7 w-7 items-center justify-center rounded-full text-xs"
                     style={{ background: "var(--surface2)", border: "1px solid var(--border)" }}
@@ -5725,6 +6095,7 @@ const AISLE_ORDER = ["Produce", "Meat & seafood", "Dairy & eggs", "Bakery & brea
 function GroceryList() {
   const queryClient = useQueryClient();
   const [newItem, setNewItem] = useState("");
+  const [newItemError, setNewItemError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const groceryQ = useQuery({ queryKey: ["grocery"], queryFn: () => api.listGrocery({}) });
   const items = groceryQ.data?.items ?? [];
@@ -5763,28 +6134,34 @@ function GroceryList() {
         Built from your recipes, duplicates added together and sorted by aisle — plus anything you add yourself.
       </p>
 
-      <JewelShop uncheckedCount={items.filter((i) => !i.checked).length} />
+      <StoreShop uncheckedCount={items.filter((i) => !i.checked).length} />
 
       <form
-        className="mt-4 flex gap-2"
+        className="mt-4"
         onSubmit={(e) => {
           e.preventDefault();
-          if (newItem.trim()) addMut.mutate({ name: newItem.trim(), detail: "" });
+          if (!newItem.trim()) { setNewItemError("Type the item first — like “milk” — then tap Add."); return; }
+          setNewItemError(null);
+          addMut.mutate({ name: newItem.trim(), detail: "" });
         }}
       >
-        <label htmlFor="new-grocery" className="sr-only">Add an item</label>
-        <input
-          id="new-grocery"
-          type="text"
-          value={newItem}
-          onChange={(e) => setNewItem(e.target.value)}
-          placeholder="Add an item — milk, bin bags…"
-          className="flex-1 rounded-lg px-3 py-2.5 text-base outline-none"
-          style={{ background: "var(--surface)", border: "1px solid var(--border)", color: "var(--text)" }}
-        />
-        <button type="submit" disabled={!newItem.trim()} className="rounded-full px-5 py-2.5 font-semibold disabled:opacity-40" style={{ background: "var(--accent)", color: "var(--accent-ink)" }}>
-          Add
-        </button>
+        <div className="flex gap-2">
+          <label htmlFor="new-grocery" className="sr-only">Add an item</label>
+          <input
+            id="new-grocery"
+            type="text"
+            {...FIELDS.addGroceryItem.name}
+            value={newItem}
+            onChange={(e) => setNewItem(e.target.value)}
+            placeholder="Add an item — milk, bin bags…"
+            className="flex-1 rounded-lg px-3 py-2.5 text-base outline-none"
+            style={{ background: "var(--surface)", border: "1px solid var(--border)", color: "var(--text)" }}
+          />
+          <button type="submit" className="rounded-full px-5 py-2.5 font-semibold" style={{ background: "var(--accent)", color: "var(--accent-ink)" }}>
+            Add
+          </button>
+        </div>
+        {newItemError && <p className="mt-1 text-sm font-medium" style={{ color: "var(--accent)" }} role="alert">{newItemError}</p>}
       </form>
 
       {items.length > 0 && (

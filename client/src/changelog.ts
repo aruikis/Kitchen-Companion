@@ -18,6 +18,25 @@ export type VersionNotes = {
 
 export const CHANGELOG: VersionNotes[] = [
   {
+    version: "1.11.0",
+    date: "2026-12-01",
+    notes: [
+      "Settings is tidier: App updates now shows just the latest update's notes, not every version's.",
+      "Your profile card in Settings is cleaned up — your photo, name, and code up top, and everything else tucked neatly below.",
+    ],
+  },
+  {
+    version: "1.10.0",
+    date: "2026-11-20",
+    notes: [
+      "New: shop at any grocery store, not just Jewel-Osco. The Shop tab now keeps a list of your stores.",
+      "Find your store: type your town on the Shop tab and pick from the real grocery stores near you — Publix, Food Lion, Harris Teeter, whoever you shop with.",
+      "Shop at more than one store? Keep them all on your list, and tap “Make main store” on the one your carts should be built for.",
+      "Can’t find your store in the search? Add it by hand — name and town are all it takes.",
+      "Jewel-Osco is still right where it always was — it’s simply your main store now, and nothing about your setup changed.",
+    ],
+  },
+  {
     version: "1.9.0",
     date: "2026-11-16",
     notes: [

@@ -3,6 +3,17 @@
 Every version, newest first. These are the same notes the app shows in
 Settings → App updates — one list, plain and simple.
 
+## v1.11.0 — 2026-12-01
+- Settings is tidier: App updates now shows just the latest update's notes, not every version's.
+- Your profile card in Settings is cleaned up — your photo, name, and code up top, and everything else tucked neatly below.
+
+## v1.10.0 — 2026-11-20
+- New: shop at any grocery store, not just Jewel-Osco. The Shop tab now keeps a list of your stores.
+- Find your store: type your town on the Shop tab and pick from the real grocery stores near you — Publix, Food Lion, Harris Teeter, whoever you shop with.
+- Shop at more than one store? Keep them all on your list, and tap “Make main store” on the one your carts should be built for.
+- Can’t find your store in the search? Add it by hand — name and town are all it takes.
+- Jewel-Osco is still right where it always was — it’s simply your main store now, and nothing about your setup changed.
+
 ## v1.9.0 — 2026-11-16
 - Saving recipes from Pinterest works much better now: the app follows a pin to the recipe behind it and reads the whole recipe there — amounts, steps, and all.
 - Some sites used to block the app completely. Now, when that happens, your Muse fetches the recipe the browser way, and it lands in the import inbox for your OK.

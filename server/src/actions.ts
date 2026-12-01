@@ -860,6 +860,9 @@ const jewelOrderDto = z.object({
   id: z.number(),
   storeName: z.string(),
   storeLocation: z.string(),
+  // The store's own website for the handoff's "open the store" link;
+  // null when the store has none on record (the copied list still works).
+  storeWebsite: z.string().nullable(),
   items: z.array(z.object({ name: z.string(), detail: z.string() })),
   itemCount: z.number(),
   status: z.enum(["built", "sent"]),
@@ -910,12 +913,202 @@ function orderToDto(row: JewelOrderRow): z.infer<typeof jewelOrderDto> {
     id: row.id,
     storeName: row.storeName,
     storeLocation: row.storeLocation,
+    // Carts built before v1.10.0 carry no website; they were all
+    // Jewel-Osco carts, so they keep the Jewel link.
+    storeWebsite: row.storeWebsite ?? (row.storeId == null ? JEWEL_URL : null),
     items,
     itemCount: items.length,
     status: row.status,
     cartText: jewelCartText(row.storeName, row.storeLocation, items),
     createdAt: row.createdAt.toISOString(),
   };
+}
+
+// ---------- saved stores (v1.10.0) ----------
+// Any grocery store, not just Jewel-Osco: a cook finds real stores near
+// their own town (searchStores, OpenStreetMap data) or adds one by hand,
+// keeps as many as they shop at, and picks one default that carts are
+// built for. The very first read seeds the list from the long-standing
+// store settings (Jewel-Osco / Plainfield, IL) so existing copies —
+// Liz's above all — open with exactly the setup they already had.
+
+const storeDto = z.object({
+  id: z.number(),
+  name: z.string(),
+  location: z.string(),
+  address: z.string(),
+  website: z.string().nullable(),
+  isDefault: z.boolean(),
+});
+
+type StoreRow = typeof schema.stores.$inferSelect;
+
+function storeToDto(row: StoreRow): z.infer<typeof storeDto> {
+  return {
+    id: row.id,
+    name: row.name,
+    location: row.location,
+    address: row.address,
+    website: row.website,
+    isDefault: row.isDefault === 1,
+  };
+}
+
+async function listStoreRows(ctx: Ctx): Promise<StoreRow[]> {
+  const db = ctx.db<typeof schema>();
+  let rows = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
+  if (rows.length === 0) {
+    const name = await getSetting(ctx, "store_name", "Jewel-Osco");
+    const location = await getSetting(ctx, "store_location", "Plainfield, IL");
+    await db.insert(schema.stores).values({
+      name,
+      location,
+      address: "",
+      website: name.trim().toLowerCase() === "jewel-osco" ? JEWEL_URL : null,
+      isDefault: 1,
+    });
+    rows = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
+  }
+  return rows;
+}
+
+async function defaultStoreRow(ctx: Ctx): Promise<StoreRow> {
+  const rows = await listStoreRows(ctx);
+  const found = rows.find((r) => r.isDefault === 1) ?? rows[0];
+  if (!found) throw new Error("defaultStoreRow: no stores exist");
+  return found;
+}
+
+// ---------- finding real stores near a town (OpenStreetMap) ----------
+// searchStores geocodes the cook's town / ZIP with Nominatim, then asks
+// the Overpass API for supermarkets and grocery stores around that point.
+// Both are OpenStreetMap services: free, no key, no account, and the
+// data is real mapped stores (name, street address, sometimes the
+// store's own website). Nothing about the cook is sent beyond the place
+// text they typed.
+
+const STORE_SEARCH_UA = "KitchenCompanion/1.10 (grocery store finder)";
+
+const storeResultDto = z.object({
+  name: z.string(),
+  location: z.string(),
+  address: z.string(),
+  website: z.string().nullable(),
+  distanceMiles: z.number().nullable(),
+});
+
+type StoreResult = z.infer<typeof storeResultDto>;
+
+async function fetchJsonWithTimeout(url: string, ms: number, init?: RequestInit): Promise<unknown> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const res = await fetch(url, { ...init, signal: ctrl.signal, headers: { "User-Agent": STORE_SEARCH_UA, ...(init?.headers ?? {}) } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as unknown;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function haversineMiles(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const dLat = rad(lat2 - lat1);
+  const dLon = rad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 3958.8 * 2 * Math.asin(Math.sqrt(a));
+}
+
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+function tagStr(tags: Record<string, unknown>, key: string): string {
+  const v = tags[key];
+  return typeof v === "string" ? v.trim() : "";
+}
+
+async function findStoresNear(near: string): Promise<
+  | { ok: true; areaLabel: string; results: StoreResult[] }
+  | { ok: false; error: string }
+> {
+  // 1) Geocode the place the cook typed.
+  let geo: unknown;
+  try {
+    geo = await fetchJsonWithTimeout(
+      `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=1&q=${encodeURIComponent(near)}`,
+      12000,
+    );
+  } catch {
+    return { ok: false, error: "The store finder couldn't be reached just now. Check your connection and try again." };
+  }
+  const first = Array.isArray(geo) ? asRecord(geo[0]) : null;
+  if (!first) {
+    return { ok: false, error: `We couldn't find a place called “${near}”. Check the spelling, or try the town and state (like “Charlotte, NC”) or a ZIP code.` };
+  }
+  const lat = Number(first.lat);
+  const lon = Number(first.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return { ok: false, error: `We couldn't find a place called “${near}”. Check the spelling, or try the town and state (like “Charlotte, NC”) or a ZIP code.` };
+  }
+  const addr = asRecord(first.address) ?? {};
+  const townName = [addr.city, addr.town, addr.village, addr.county].find((x) => typeof x === "string" && x) as string | undefined;
+  const stateName = typeof addr.state === "string" ? addr.state : "";
+  const areaLabel = townName ? (stateName ? `${townName}, ${stateName}` : townName) : (typeof first.display_name === "string" ? first.display_name.split(",").slice(0, 2).join(",") : near);
+
+  // 2) Grocery stores around that point (about 10 miles). A GET, not the
+  // more common POST: some networks between this app and Overpass reset
+  // POST bodies, while the identical GET goes through. Two public
+  // Overpass endpoints are tried in turn — the service is sometimes
+  // slow under load, so each attempt gets a long leash.
+  const query = `[out:json][timeout:25];(node["shop"~"supermarket|grocery"](around:16093,${lat},${lon});way["shop"~"supermarket|grocery"](around:16093,${lat},${lon}););out center tags 80;`;
+  let data: unknown = null;
+  let reached = false;
+  for (const base of ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]) {
+    try {
+      data = await fetchJsonWithTimeout(`${base}?data=${encodeURIComponent(query)}`, 60000);
+      reached = true;
+      break;
+    } catch {
+      // try the next endpoint
+    }
+  }
+  if (!reached) {
+    return { ok: false, error: "The store finder couldn't be reached just now. Check your connection and try again in a moment." };
+  }
+  const root = asRecord(data);
+  const elements = Array.isArray(root?.elements) ? root.elements : [];
+  const seen = new Set<string>();
+  const results: StoreResult[] = [];
+  for (const raw of elements) {
+    const el = asRecord(raw);
+    if (!el) continue;
+    const tags = asRecord(el.tags) ?? {};
+    const name = tagStr(tags, "name") || tagStr(tags, "brand");
+    if (!name) continue;
+    const center = asRecord(el.center);
+    const elLat = typeof el.lat === "number" ? el.lat : (typeof center?.lat === "number" ? center.lat : null);
+    const elLon = typeof el.lon === "number" ? el.lon : (typeof center?.lon === "number" ? center.lon : null);
+    const streetName = tagStr(tags, "addr:street");
+    const street = streetName ? [tagStr(tags, "addr:housenumber"), streetName].filter(Boolean).join(" ") : "";
+    const cityLine = [tagStr(tags, "addr:city"), tagStr(tags, "addr:state")].filter(Boolean).join(", ");
+    const postcode = tagStr(tags, "addr:postcode");
+    const address = [street, cityLine, postcode].filter(Boolean).join(", ");
+    const location = cityLine || areaLabel;
+    const key = `${name.toLowerCase()}|${address.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const rawWebsite = tagStr(tags, "website") || tagStr(tags, "contact:website");
+    results.push({
+      name,
+      location,
+      address,
+      website: /^https?:\/\//i.test(rawWebsite) ? rawWebsite : null,
+      distanceMiles: elLat != null && elLon != null ? Math.round(haversineMiles(lat, lon, elLat, elLon) * 10) / 10 : null,
+    });
+  }
+  results.sort((a, b) => (a.distanceMiles ?? 999) - (b.distanceMiles ?? 999));
+  return { ok: true, areaLabel, results: results.slice(0, 30) };
 }
 
 async function getSetting(ctx: Ctx, key: string, fallback: string): Promise<string> {
@@ -3576,64 +3769,192 @@ export const Actions = {
     },
   }),
 
-  // ---------- Jewel-Osco shopping ----------
-  // Jewel-Osco has no public API for third-party apps, so the flow is a
-  // handoff, not a sync: Kitchen Companion builds the cart here, the user
-  // opens Jewel-Osco's own site, signs in there (credentials never enter
-  // this app), and reviews/pays there. These actions persist the store
-  // choice and the carts built, so the flow is real recorded state.
+  // ---------- grocery-store shopping ----------
+  // No grocery chain offers third-party apps a way into its checkout, so
+  // the flow is a handoff, not a sync: Kitchen Companion builds the cart
+  // here, the user opens their store's own site, signs in there
+  // (credentials never enter this app), and reviews/pays there. These
+  // actions persist the saved stores and the carts built, so the flow is
+  // real recorded state. Jewel-Osco is simply the store Liz's copy
+  // starts with — any store works the same way (v1.10.0).
 
   getShop: defineAction({
-    description: "Returns the saved grocery store (Jewel-Osco by default), the Jewel-Osco ordering link, and the history of Jewel carts built in the app.",
+    description: "Returns the household's saved grocery stores (seeded with Jewel-Osco, Plainfield IL on first read), which one is the default, and the history of carts built in the app.",
     request: z.object({}),
     response: z.object({
       storeName: z.string(),
       storeLocation: z.string(),
       jewelUrl: z.string(),
+      stores: z.array(storeDto),
+      defaultStoreId: z.number(),
       orders: z.array(jewelOrderDto),
     }),
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
-      const [storeName, storeLocation] = await Promise.all([
-        getSetting(ctx, "store_name", "Jewel-Osco"),
-        getSetting(ctx, "store_location", "Plainfield, IL"),
-      ]);
+      const storeRows = await listStoreRows(ctx);
+      const def = storeRows.find((r) => r.isDefault === 1) ?? storeRows[0];
+      if (!def) throw new Error("getShop: no stores exist");
       const rows = await db.select().from(schema.jewelOrders)
         .orderBy(desc(schema.jewelOrders.id)).limit(20);
       return {
-        storeName,
-        storeLocation,
+        storeName: def.name,
+        storeLocation: def.location,
         jewelUrl: JEWEL_URL,
+        stores: storeRows.map(storeToDto),
+        defaultStoreId: def.id,
         orders: rows.map(orderToDto),
       };
     },
   }),
 
   setStore: defineAction({
-    description: "Saves the household's main grocery store name and location, shown on the Shop tab and stamped onto every Jewel cart built.",
+    description: "Renames the default grocery store (name and town), keeping the long-standing store settings in step. Kept for the original Shop-tab editor; new code edits stores with updateStore.",
     request: z.object({
-      storeName: z.string().min(1),
-      storeLocation: z.string().default(""),
+      storeName: z.string().trim().min(1).max(120),
+      storeLocation: z.string().trim().max(200).default(""),
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
-      await db.insert(schema.appSettings)
-        .values({ key: "store_name", value: args.storeName.trim() })
-        .onConflictDoUpdate({ target: schema.appSettings.key, set: { value: args.storeName.trim() } });
-      await db.insert(schema.appSettings)
-        .values({ key: "store_location", value: args.storeLocation.trim() })
-        .onConflictDoUpdate({ target: schema.appSettings.key, set: { value: args.storeLocation.trim() } });
+      const def = await defaultStoreRow(ctx);
+      await db.update(schema.stores)
+        .set({ name: args.storeName, location: args.storeLocation })
+        .where(eq(schema.stores.id, def.id));
+      await setSetting(ctx, "store_name", args.storeName);
+      await setSetting(ctx, "store_location", args.storeLocation);
       ctx.invalidateQueries();
       return { ok: true };
     },
   }),
 
+  searchStores: defineAction({
+    description: "Finds real grocery stores near a place the cook types (a town and state, or a ZIP code), using OpenStreetMap data. Returns the stores found — name, town, street address, website when known, and distance — for the cook to pick from; nothing is saved until they add one.",
+    request: z.object({ near: z.string().trim().min(2).max(120) }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+      areaLabel: z.string(),
+      results: z.array(storeResultDto),
+    }),
+    async handler(_ctx, args) {
+      const found = await findStoresNear(args.near);
+      if (!found.ok) return { ok: false, error: found.error, areaLabel: "", results: [] };
+      return { ok: true, error: null, areaLabel: found.areaLabel, results: found.results };
+    },
+  }),
+
+  addStore: defineAction({
+    description: "Saves a grocery store to the household's store list — one found by searchStores, or one typed in by hand. Optionally makes it the default store carts are built for; the first store ever saved becomes the default automatically.",
+    request: z.object({
+      name: z.string().trim().min(1).max(120),
+      location: z.string().trim().max(200).default(""),
+      address: z.string().trim().max(300).default(""),
+      website: z.string().trim().max(500).nullable().default(null),
+      makeDefault: z.boolean().default(false),
+    }),
+    response: z.object({ ok: z.literal(true), store: storeDto }),
+    async handler(ctx, args): Promise<{ ok: true; store: z.infer<typeof storeDto> }> {
+      const db = ctx.db<typeof schema>();
+      const existing = await db.select().from(schema.stores);
+      const website = args.website && /^https?:\/\//i.test(args.website) ? args.website : null;
+      const isDefault = existing.length === 0 || args.makeDefault ? 1 : 0;
+      if (isDefault === 1 && existing.length > 0) {
+        await db.update(schema.stores).set({ isDefault: 0 });
+      }
+      const inserted = await db.insert(schema.stores).values({
+        name: args.name,
+        location: args.location,
+        address: args.address,
+        website,
+        isDefault,
+      }).returning();
+      const row = inserted[0];
+      if (!row) throw new Error("addStore: no row returned");
+      if (row.isDefault === 1) {
+        await setSetting(ctx, "store_name", row.name);
+        await setSetting(ctx, "store_location", row.location);
+      }
+      ctx.invalidateQueries();
+      return { ok: true, store: storeToDto(row) };
+    },
+  }),
+
+  updateStore: defineAction({
+    description: "Edits a saved store's name, town, street address, or website (fixing a search result or completing a hand-added store).",
+    request: z.object({
+      id: z.number().int(),
+      name: z.string().trim().min(1).max(120),
+      location: z.string().trim().max(200).default(""),
+      address: z.string().trim().max(300).default(""),
+      website: z.string().trim().max(500).nullable().default(null),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const website = args.website && /^https?:\/\//i.test(args.website) ? args.website : null;
+      await db.update(schema.stores)
+        .set({ name: args.name, location: args.location, address: args.address, website })
+        .where(eq(schema.stores.id, args.id));
+      const def = await defaultStoreRow(ctx);
+      if (def.id === args.id) {
+        await setSetting(ctx, "store_name", args.name);
+        await setSetting(ctx, "store_location", args.location);
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  removeStore: defineAction({
+    description: "Removes a saved store from the list. Refused for the only remaining store; if the removed store was the default, the oldest remaining store becomes the default. Past carts keep the name they were built with.",
+    request: z.object({ id: z.number().int() }),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
+      if (rows.length <= 1) {
+        return { ok: false, error: "You need at least one store on your list — add the new one first, then remove this one." };
+      }
+      const target = rows.find((r) => r.id === args.id);
+      if (!target) return { ok: false, error: "That store is no longer on your list." };
+      await db.delete(schema.stores).where(eq(schema.stores.id, args.id));
+      if (target.isDefault === 1) {
+        const next = rows.find((r) => r.id !== args.id);
+        if (next) {
+          await db.update(schema.stores).set({ isDefault: 1 }).where(eq(schema.stores.id, next.id));
+          await setSetting(ctx, "store_name", next.name);
+          await setSetting(ctx, "store_location", next.location);
+        }
+      }
+      ctx.invalidateQueries();
+      return { ok: true, error: null };
+    },
+  }),
+
+  setDefaultStore: defineAction({
+    description: "Makes one saved store the default — the store new carts are built for on the Shop tab and from a recipe page.",
+    request: z.object({ id: z.number().int() }),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.stores);
+      const target = rows.find((r) => r.id === args.id);
+      if (!target) return { ok: false, error: "That store is no longer on your list." };
+      await db.update(schema.stores).set({ isDefault: 0 });
+      await db.update(schema.stores).set({ isDefault: 1 }).where(eq(schema.stores.id, args.id));
+      await setSetting(ctx, "store_name", target.name);
+      await setSetting(ctx, "store_location", target.location);
+      ctx.invalidateQueries();
+      return { ok: true, error: null };
+    },
+  }),
+
   buildJewelCart: defineAction({
-    description: "Builds a Jewel-Osco cart from the shopping list: optionally from one recipe's ingredients at a chosen servings scale, or from every unticked grocery item. Saves the cart and returns it ready to copy or take to Jewel-Osco's site.",
+    description: "Builds a grocery cart for one saved store (the default store when none is named): optionally from one recipe's ingredients at a chosen servings scale, or from every unticked grocery item. Saves the cart and returns it ready to copy or take to the store's own site.",
     request: z.object({
       recipeId: z.number().int().nullable().default(null),
       servings: z.number().int().positive().nullable().default(null),
+      storeId: z.number().int().nullable().default(null),
     }),
     response: z.object({
       ok: z.boolean(),
@@ -3642,8 +3963,13 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const storeName = await getSetting(ctx, "store_name", "Jewel-Osco");
-      const storeLocation = await getSetting(ctx, "store_location", "Plainfield, IL");
+      const storeRows = await listStoreRows(ctx);
+      const store = (args.storeId != null ? storeRows.find((r) => r.id === args.storeId) : undefined)
+        ?? storeRows.find((r) => r.isDefault === 1)
+        ?? storeRows[0];
+      if (!store) throw new Error("buildJewelCart: no stores exist");
+      const storeName = store.name;
+      const storeLocation = store.location;
       type CartItem = { name: string; detail: string };
       const items: CartItem[] = [];
       const itemIds: number[] = [];
@@ -3690,6 +4016,8 @@ export const Actions = {
       const inserted = await db.insert(schema.jewelOrders).values({
         storeName,
         storeLocation,
+        storeId: store.id,
+        storeWebsite: store.website,
         items: JSON.stringify(items),
         itemIds: JSON.stringify(itemIds),
         status: "built",
@@ -3702,7 +4030,7 @@ export const Actions = {
   }),
 
   markJewelOrderSent: defineAction({
-    description: "Marks a built Jewel cart as ordered at Jewel-Osco and clears the grocery items it was built from off the shopping list.",
+    description: "Marks a built cart as ordered at its store and clears the grocery items it was built from off the shopping list.",
     request: z.object({ id: z.number().int() }),
     response: z.object({ ok: z.literal(true), cleared: z.number() }),
     async handler(ctx, args) {
@@ -3724,7 +4052,7 @@ export const Actions = {
   }),
 
   deleteJewelOrder: defineAction({
-    description: "Removes one built Jewel cart from the order history. The shopping list is not changed.",
+    description: "Removes one built cart from the order history. The shopping list is not changed.",
     request: z.object({ id: z.number().int() }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
